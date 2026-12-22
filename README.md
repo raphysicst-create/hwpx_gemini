@@ -293,6 +293,7 @@ macOS·리눅스: `.venv/bin/python tests/run_all.py`
 `ALL PASSED`가 나오면 됩니다. 계획(안) 만들기·HWPX 구조 검사(validate PASS), 받은 파일 읽기·고치기·검사 흐름(세 입력 길),
 MCP 요청 흐름, 비밀 값·내려받기 링크 보안, 새 입력 길 남용(큰 파일·압축 폭탄·XML 폭탄·경로 탈출·다른 서버 링크) 거부를 봅니다.
 GitHub에서는 PR을 만들거나 `master`가 바뀔 때마다 같은 시험이 저절로 돕니다(`.github/workflows/test.yml`: 리눅스 Python 3.11~3.13, Windows Python 3.13).
+GitHub의 병합 버튼은 누른 계정의 이름과 이메일을 커밋에 남기므로 작성자 이름을 보는 시험이 `master`에서 실패합니다.
 공개 저장소에 올리기 전에는 `.venv\Scripts\python tools\public_check.py`(macOS·리눅스: `.venv/bin/python tools/public_check.py`)로 비밀·개인정보 꼴 문자열이 없는지 봅니다.
 
 ## 파일 구성

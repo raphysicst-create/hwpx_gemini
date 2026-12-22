@@ -27,7 +27,12 @@ jobs:
           - os: windows-latest      # README의 로컬 실행 안내가 Windows 기준이다
             python: "3.13"
     steps:
+      # 공개 검사 시험이 모든 이력의 작성자를 본다. 기본값은 GitHub가 PR을 연 계정의 이름·이메일로 만드는 임시 병합
+      # 커밋을 꺼내므로, PR의 마지막 커밋을 이력 전체와 함께 꺼낸다.
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
