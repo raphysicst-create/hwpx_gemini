@@ -62,10 +62,13 @@ CHAPTER_FILL = "#ECF5FF"               # 장 이름 칸(아주 옅은 파랑)
 CHAPTER_NO_FILL = "#0077B0"            # 장 번호 칸(파랑)
 SECTION_NO_FILL = "#18304B"            # 절 번호 칸(짙은 남색)
 
-# 사람이 이미 붙여 보낸 번호·글머리표(자동으로 붙이므로 지운다)
+# 사람이 이미 붙여 보낸 번호·글머리표(자동으로 붙이므로 지운다). 숫자 바로 앞의 '-'·'–'는 음수 부호이므로 남긴다
+# ('-5℃ 이하'가 '5℃ 이하'로 뒤집히지 않게). 뒤가 날짜('-3월 25일', '-2027. 3. 25.')면 글머리표다.
 LEADING_MARKER_RE = re.compile(
-    r"^\s*(?:(?:[1-9]|1\d|20)\.(?!\d)(?!\s*\d{1,2}\s*\.(?!\s*\d{1,2}\s*\.))|\d{1,2}\.(?!\d)(?!\s*\d{1,2}\s*\.)|[가-하]\.|\d{1,2}\)|[가-하]\)|\(\d{1,2}\)|\([가-하]\)|[①-⑳]|[㉮-㉻]|○(?!○)|[◦❍□■●•∙·※\-–])\s*")
+    r"^\s*(?:(?:[1-9]|1\d|20)\.(?!\d)(?!\s*\d{1,2}\s*\.(?!\s*\d{1,2}\s*\.))|\d{1,2}\.(?!\d)(?!\s*\d{1,2}\s*\.)|[가-하]\.|\d{1,2}\)|[가-하]\)|\(\d{1,2}\)|\([가-하]\)|[①-⑳]|[㉮-㉻]|○(?!○)|[◦❍□■●•∙·※]|[\-–](?!\d)|[\-–](?=\d{1,4}(?:\s*(?:년|월|학년)|\.\s*\d{1,2}\s*\.)))\s*")
 BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+MULTILINE_BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
+MARKDOWN_HEAD_RE = re.compile(r"^#{2,6} +", re.M)       # '## 준비물'. '# 1반'처럼 하나인 것은 번호 기호로 보고 둔다
 # 5차 보안 검수(2026-12-07): 숫자나 띄어쓰기가 길게 이어진 글에서 찾기 시작하는 곳마다 그 줄을 끝까지 다시 훑던
 # 정규식(시간이 글 길이의 제곱)을, 같은 곳을 찾되 이어진 숫자·띄어쓰기의 첫 글자에서만 시작하거나(?<!\d)·(?<!\s) 되짚지 않게(*+) 고쳤다.
 # END_MARK_RE: 이어진 띄어쓰기 가운데서는 시작하지 않는다(그 앞 칸에서 시작한 것과 같은 곳을 찾는다).
@@ -184,7 +187,7 @@ def _bool(value: Any, label: str, default: bool = False) -> bool:
 
 def _cell(value: Any, label: str) -> dict[str, Any]:
     if isinstance(value, dict):
-        out = {"text": _str(value.get("text"), label, 1000)}
+        out = {"text": _tidy_markdown(_str(value.get("text"), label, 1000))}
         for k in ("colspan", "rowspan"):
             v = value.get(k, 1)
             if not isinstance(v, int) or not 1 <= v <= MAX_COLS * 20:
@@ -212,7 +215,7 @@ def _cell(value: Any, label: str) -> dict[str, Any]:
                 raise ComposeError(f"{label}.color: '#RRGGBB' 색이어야 합니다.")
             out["color"] = color
         return out
-    return {"text": _str(value, label, 1000), "colspan": 1, "rowspan": 1, "bold": False, "align": None, "fill": None}
+    return {"text": _tidy_markdown(_str(value, label, 1000)), "colspan": 1, "rowspan": 1, "bold": False, "align": None, "fill": None}
 
 
 MERGE_LEFT, MERGE_UP = "<", "^"
@@ -244,6 +247,14 @@ def _merge_marks(grid: list[list[dict]]) -> list[list[dict]]:
     return [[cell for c, cell in enumerate(row) if anchor[(r, c)] == (r, c)] for r, row in enumerate(grid)]
 
 
+def _tidy_markdown(text: str) -> str:
+    """줄마다 문단을 나누기 전에: 여러 줄에 걸친 **굵게**를 줄마다의 굵게로 바꾸고, 줄 앞의 '## '를 지운다."""
+    if "\n" in text and "**" in text:
+        text = MULTILINE_BOLD_RE.sub(
+            lambda m: "\n".join(f"**{line}**" if line.strip() else line for line in m[1].split("\n")), text)
+    return MARKDOWN_HEAD_RE.sub("", text)
+
+
 def _block(raw: Any, where: str, warnings: list[str]) -> dict[str, Any]:
     if isinstance(raw, str):
         raw = {"type": "text", "text": raw}
@@ -258,7 +269,7 @@ def _block(raw: Any, where: str, warnings: list[str]) -> dict[str, Any]:
         if text in (None, ""):
             # Gemini가 글을 type 이름 칸({"type":"note","note":"…"})이나 content에 넣기도 한다(실제 12-05)
             text = next((raw[k] for k in (kind, "content", "value", "body") if isinstance(raw.get(k), str) and raw[k].strip()), text)
-        b["text"] = _str(text, f"{where}.text")
+        b["text"] = _tidy_markdown(_str(text, f"{where}.text"))
     if kind == "heading":
         level = raw.get("level", 1)
         if isinstance(level, bool) or not isinstance(level, int) or level not in (1, 2):

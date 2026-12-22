@@ -57,11 +57,13 @@ DOC_GRID_LIMIT = 200_000
 
 # 2026. 11. 1.: 값 대조 366/370으로 완료 보고된 문서에 kordoc 머리글, 잘린 명령 출력,
 # 인코딩이 깨진 ?? 문단이 본문으로 들어갔다. 표본 문서 40개에서 오탐 0건.
+# 2026. 12. 22.: "정말 될까??", "# 1반 준비물", "A**B" 같은 보통 글도 걸려 문서를 만들지 못했다. 깨진 글은
+# 물음표 덩이가 이어지거나('??? ????') 글자 없이 물음표만 넷 이상일 때, 마크다운은 짝이 맞는 ** 와 ## 이상일 때만 본다.
 BODY_JUNK = (
     ("kordoc header", re.compile(r"\[포맷:\s*\w+\s*\\?\|")),
     ("command output", re.compile(r"Warning: truncated output|Total output lines:")),
-    ("lost characters", re.compile(r"\?{2,}")),
-    ("Markdown syntax", re.compile(r"\*\*|</?t[drh]\b|^#{1,6} |\|\s*---")),
+    ("lost characters", re.compile(r"(?<!\?)\?{2,}+\s++\?{2}|^[^\w?]*+\?{4,}+[^\w?]*+$")),
+    ("Markdown syntax", re.compile(r"\*\*(?=[^\s*])[^*]*[^\s*]\*\*|</?t[drh]\b|^#{2,6} |\|\s*---")),
 )
 BODY_JUNK_LIMIT = 5
 

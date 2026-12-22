@@ -7,6 +7,7 @@ from helpers import ROOT, call, check, finish, local_path, request, section_xml,
 
 import base64  # noqa: E402
 import io  # noqa: E402
+import time  # noqa: E402
 import zipfile  # noqa: E402
 
 from lxml import etree  # noqa: E402
@@ -94,4 +95,52 @@ check("merges and attachment: ordinary document validates",
 check("default document filename", tools.download_filename({"kind": "document", "title": ""}) == "문서.hwpx")
 err, result = call(port, "create_hwpx", {"blocks": [{"type": "text", "text": "내용"}]})
 check("title required", err and "title" in str(result), str(result)[:150])
+
+def created_text(tool: str, title: str, blocks: list[dict]) -> tuple[str, dict | str]:
+    """만든 문서의 글(문단마다 한 줄)과 결과. 만들지 못하면 글은 빈 글."""
+    err, made = call(port, tool, {"title": title, "blocks": blocks, "return_base64": True})
+    if err:
+        return "", made
+    err, read = call(port, "read_hwpx", {"hwpx_base64": made["hwpx_base64"]})
+    return ("" if err else read["text"]), made
+
+
+# 음수 부호는 글머리표가 아니다(글머리표만 지운다)
+MINUS = ["-5℃ 이하에서 보관", "-10% 할인", "–3점 감점", "- 준비물 확인", "-준비물 나눠 주기", "-3월 25일 운영", "– 2027. 3. 25. 발표", "-2027. 3. 26. 정리"]
+KEPT = ["-5℃ 이하에서 보관", "-10% 할인", "–3점 감점"]
+CUT = ["준비물 확인", "준비물 나눠 주기", "3월 25일 운영", "2027. 3. 25. 발표", "2027. 3. 26. 정리"]
+for tool, marker in (("create_hwpx", "○"), ("compose_hwpx", "❍")):
+    text, made = created_text(tool, "보관 방법", [{"type": "item", "level": 1, "text": line} for line in MINUS])
+    lines = [line.removeprefix(marker).strip() for line in text.splitlines()]
+    check(f"{tool}: minus signs stay, typed bullets go", all(x in lines for x in KEPT + CUT), str(made)[:200] + text)
+
+# 물음표·#·별표가 든 보통 글은 거부하지 않는다
+for label, block, expected in (
+        ("question marks", {"type": "text", "text": "정말 가능할까?? 함께 생각해요"}, ["정말 가능할까?? 함께 생각해요"]),
+        ("number sign", {"type": "text", "text": "# 1반 준비물"}, ["# 1반 준비물"]),
+        ("lone stars", {"type": "text", "text": "A**B 형식"}, ["A**B 형식"]),
+        ("Markdown heading mark is dropped", {"type": "text", "text": "## 준비물\n물과 모자"}, ["준비물", "물과 모자"]),
+        ("bold over two lines", {"type": "text", "text": "**첫째 줄\n둘째 줄** 보통"}, ["첫째 줄", "둘째 줄 보통"]),
+        ("table cell", {"type": "table", "head": ["항목", "수"], "rows": [["인원", "??"], ["**가\n나**", "1"]]}, ["??"])):
+    text, made = created_text("create_hwpx", "글자 시험", [block])
+    check(f"ordinary text accepted: {label}", all(line in text.splitlines() for line in expected), str(made)[:200] + text)
+    check(f"no leftover bold marks: {label}", "**" not in text or label == "lone stars", text)
+for label, line in (("broken encoding", "??? ????? ??"), ("only question marks", "?????"), ("Markdown table", "| 가 | 나 |\n| --- | --- |")):
+    text, made = created_text("create_hwpx", "글자 시험", [{"type": "text", "text": line}])
+    check(f"junk still refused: {label}", not text and "구조 검사" in str(made), str(made)[:200])
+started = time.process_time()
+for line in ("?" * 400_000, "**가" * 200_000, "?? " * 1 + " " * 400_000 + "가", "# " * 200_000):
+    for _, pattern in validate_mod.BODY_JUNK:
+        pattern.search(line)
+check("junk patterns stay fast on long lines", time.process_time() - started < 2)
+
+# 학교장 줄은 학교가 보내는 글에만
+for title, line in (("동호회 정기 모임 안내", "토요일에 만납니다."), ("아파트 단수 안내", "물을 미리 받아 두세요."),
+                    ("독서 노트", "신청 방법을 읽고 느낀 점"), ("제품 보증 신청", "구매 날짜를 적어 주세요.")):
+    text, made = created_text("create_hwpx", title, [{"type": "text", "text": line}])
+    check(f"no principal line: {title}", bool(text) and "장" not in text.splitlines()[-1], text)
+for title, line, principal in (("체험학습 안내", "한빛초등학교에서 알립니다.", "한빛초등학교장"), ("상담 안내", "학부모님께 알립니다.", "[학교명]장")):
+    text, made = created_text("create_hwpx", title, [{"type": "text", "text": line}])
+    check(f"principal line with a note: {principal}", text.endswith(principal)
+          and any(principal in note for note in made.get("notes", [])), str(made)[:200])
 finish()

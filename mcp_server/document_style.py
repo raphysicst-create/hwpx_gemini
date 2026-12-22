@@ -16,6 +16,7 @@ DATE_PLACEHOLDER = "[작성 일자]"
 DATE_RE = re.compile(r"\d{4}\s*\.\s*\d{1,2}\s*\.\s*\d{1,2}\s*\.?|"
                      r"\d{1,2}\s*월\s*\d{1,2}\s*일|\[[^\[\]]*(?:월|일|일자)[^\[\]]*\]")
 PRINCIPAL_WORDS = ("가정통신문", "안내", "알림", "공고", "통지", "신청")
+SCHOOL_LETTER_WORDS = ("가정통신문", "학부모")       # 학교 이름이 없어도 학교가 보내는 글로 보는 낱말
 SCHOOL_RE = re.compile(r"[가-힣A-Za-z0-9]+(?:초등학교|중학교|고등학교)")
 PRINCIPAL_RE = re.compile(r"학교장|교장|(?:초등학교|중학교|고등학교)장|\[학교명\]장")
 FOOTER_TAIL_BLOCKS = 3
@@ -37,10 +38,13 @@ def add_footer(params: dict, notes: list[str]) -> dict:
     if not DATE_RE.search(tail):
         blocks.append({"type": "text", "text": DATE_PLACEHOLDER, "align": "center"})
         notes.append("문서 끝에 날짜 줄([작성 일자])을 붙였습니다. 날짜를 말하면 edit_hwpx로 그 칸을 고칩니다.")
-    if any(word in content for word in PRINCIPAL_WORDS) and not PRINCIPAL_RE.search(body):
-        school = SCHOOL_RE.search(content)
-        blocks.append({"type": "text", "text": (school[0] if school else "[학교명]") + "장",
-                       "align": "center"})
+    school = SCHOOL_RE.search(content)
+    # 동호회·아파트 안내문이나 개인 기록에는 학교장 줄을 붙이지 않는다: 학교 이름이나 학교가 보내는 글이라는 낱말이 있을 때만.
+    if (any(word in content for word in PRINCIPAL_WORDS) and not PRINCIPAL_RE.search(body)
+            and (school or any(word in content for word in SCHOOL_LETTER_WORDS))):
+        principal = (school[0] if school else "[학교명]") + "장"
+        blocks.append({"type": "text", "text": principal, "align": "center"})
+        notes.append(f"문서 끝에 {principal} 줄을 붙였습니다. 필요 없으면 edit_hwpx로 지웁니다.")
     return {**params, "blocks": blocks}
 
 
