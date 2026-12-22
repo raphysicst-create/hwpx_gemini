@@ -62,6 +62,6 @@
 | `mcp_server/edit_safety.py` | 날짜 칸 채우기·치환 단위 정리와 새 단위 겹침 경고. 새로 씀 |
 | `mcp_server/document_style.py` | 일반 문서의 제목·소제목·본문을 장 상자 없이 그린다. 새로 씀 |
 | `api/mcp.py`, `vercel.json`, `.vercelignore`, `run_local.py`, `requirements.txt` | 실행·배포 |
-| `tests/*`, `tools/*` | 시험, 시험·공개 전 검사 도구 |
+| `tests/*`, `tools/*`, `.github/*` | 시험, 시험·공개 전 검사 도구, 자동 시험 설정 |
 | `tests/test_round2.py` | 날짜·학교장 줄, 예산 거부, 겹친 단위와 링크 재생성 시험. 새로 씀 |
 | `README.md`, `SOURCES.md`, `docs/*`, `.gitignore` | 문서 |

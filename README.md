@@ -292,6 +292,7 @@ AI가 링크를 주면 눌러서 내려받습니다. 말하지 않은 날짜·�
 macOS·리눅스: `.venv/bin/python tests/run_all.py`
 `ALL PASSED`가 나오면 됩니다. 계획(안) 만들기·HWPX 구조 검사(validate PASS), 받은 파일 읽기·고치기·검사 흐름(세 입력 길),
 MCP 요청 흐름, 비밀 값·내려받기 링크 보안, 새 입력 길 남용(큰 파일·압축 폭탄·XML 폭탄·경로 탈출·다른 서버 링크) 거부를 봅니다.
+GitHub에서는 PR을 만들거나 `master`가 바뀔 때마다 같은 시험이 저절로 돕니다(`.github/workflows/test.yml`: 리눅스 Python 3.11~3.13, Windows Python 3.13).
 공개 저장소에 올리기 전에는 `.venv\Scripts\python tools\public_check.py`(macOS·리눅스: `.venv/bin/python tools/public_check.py`)로 비밀·개인정보 꼴 문자열이 없는지 봅니다.
 
 ## 파일 구성
@@ -312,6 +313,7 @@ MCP 요청 흐름, 비밀 값·내려받기 링크 보안, 새 입력 길 남용
 | `scripts/` | HWPX 묶기·글 뽑기·구조 분석·자리 뽑기·고치기·검사(hwpxskill에서 옴), 누름틀 찾기·채우기(`hwpx_fields.py`, 새로 씀) |
 | `templates/base/` | 빈 HWPX 바탕(hwpxskill에서 옴) |
 | `tests/`, `tools/` | 시험, 시험용 도구·공개 전 검사·합격 시험 판정(`acceptance_check.py`, `pc_acceptance.py`) |
+| `.github/workflows/test.yml` | GitHub에서 모든 시험을 저절로 돌리는 설정 |
 | `tests/test_round2.py` | 날짜·학교장 줄, 예산 거부, 겹친 단위와 링크 재생성 시험 |
 | `tests/test_edit_engine.py`, `test_fields.py` | 치환 엔진(글자 모양·한 번에 치환·숫자·여러 구역), 누름틀 시험 |
 
