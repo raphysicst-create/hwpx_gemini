@@ -4,9 +4,11 @@ from helpers import check, finish  # helpers가 경로·시험용 비밀 값을 
 
 import zipfile  # noqa: E402
 
+from lxml import etree  # noqa: E402
+
 import validate as validate_mod  # noqa: E402
 
-from mcp_server import tools  # noqa: E402
+from mcp_server import compose as compose_mod, tools  # noqa: E402
 from plan_samples import SAMPLES, SCIENCE_FAIR  # noqa: E402
 
 
@@ -37,6 +39,26 @@ check("plan: attachment page break", 'pageBreak="1"' in xml)
 check("plan: org on the right under the title", "과학교육부" in paras[:4], str(paras[:4]))
 check("plan: blanks found", "[장소]" in tools.fixups.find_blanks(text))
 check("plan: sums agree (no note)", sums == [], str(sums))
+
+# 장이 11개를 넘어도 번호가 Ⅰ로 돌아가지 않고, 긴 번호도 칸 안에 한 줄로 든다
+HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
+titles = [f"Ⅰ. 추진 {n}" if n < 3 else f"XI. 추진 {n}" if n == 3 else f"Ⅺ. 추진 {n}" if n == 4 else f"추진 {n}" for n in range(1, 29)]
+errors, long_xml, *_ = built({"title": "긴 계획(안)", "blocks": [
+    b for t in titles for b in ({"type": "chapter", "text": t}, {"type": "text", "text": "글"})]})
+boxes = []
+for table in etree.fromstring(long_xml.encode()).iter(HP + "tbl"):
+    cells = [("".join(t.text or "" for t in c.iter(HP + "t")), int(c.find(HP + "cellSz").get("width"))) for c in table.iter(HP + "tc")]
+    if len(cells) == 3 and cells[2][0].startswith("추진"):
+        boxes.append(cells)
+numbers = [cells[0][0] for cells in boxes]
+check("28 chapters: numbered to the end", errors == [] and "".join(numbers[:10]) == "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ" and numbers[10:]
+      == "XI XII XIII XIV XV XVI XVII XVIII XIX XX XXI XXII XXIII XXIV XXV XXVI XXVII XXVIII".split(), str(numbers))
+check("28 chapters: typed numbers are removed", [cells[2][0] for cells in boxes] == [f"추진 {n}" for n in range(1, 29)])
+check("28 chapters: every box is as wide as the page text", len({sum(w for _, w in cells) for cells in boxes}) == 1)
+check("28 chapters: short numbers keep the old width, long ones get more",
+      {w for (_, w), *_ in boxes[:10]} == {3229} and boxes[17][0][1] > 4500, str([c[0] for c in boxes]))
+check("chapter numbers never repeat", len({compose_mod._roman(n) for n in range(1, 401)}) == 400
+      and compose_mod._roman(49) == "XLIX" and compose_mod._roman(388) == "CCCLXXXVIII")
 
 # 합계가 틀리면 알린다
 bad_sum = {"title": "예산 계획(안)", "blocks": [{"type": "table", "head": ["품목", "금액(원)"],

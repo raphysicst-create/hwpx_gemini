@@ -81,7 +81,7 @@ COPIES_RE = re.compile(r"(?<!\d)\d+\s*(?:" + COPY_UNITS + r")\s*\.?$")
 NUMERIC_RE = re.compile(r"^[\s\-+]?[\d,]+(\.\d+)?\s*(원|%|명|개|회|건|시간|부|매)?$")
 # 장·절을 '이름: 내용'으로 보낸 것(Gemini가 그렇게 보내기도 함). 이름은 한글 낱말만(14:00 같은 시각은 아님)
 HEADING_PAIR_RE = re.compile(r"^\s*([가-힣][가-힣\s·및]{0,13}?)\s*[:：]\s*(\S.*)$", re.S)
-HEADING_NO_RE = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]|[IVX]{1,4}|\d{1,2})\s*[.)]?\s+")   # 'Ⅰ. 목적'의 'Ⅰ. '
+HEADING_NO_RE = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]{1,3}|[IVX]{1,5}|\d{1,2})\s*[.)]?\s+")   # 'Ⅰ. 목적'의 'Ⅰ. '
 # 개요에 들어갈 이름표(장 이름이 아님): 일시·장소·대상 등
 FIELD_NAME_RE = re.compile(r"^(?:일\s*시|일\s*자|날\s*짜|(?:운영|교육|행사|신청|접수)?\s*기\s*간|시\s*간|장\s*소"
                            r"|(?:참가|참석|교육|운영|신청)?\s*대\s*상|(?:참가|참석)?\s*인\s*원|주\s*최|주\s*관)$")
@@ -1181,14 +1181,32 @@ def _detail_items(blocks: list[dict]) -> list[bool]:
 
 
 CHAPTER_PT = 17            # 장 번호(Ⅰ) 글자 크기
+CHAPTER_NO_EM = 1.9        # 장 번호 칸 너비(번호가 길면 넓힌다)
 CHAPTER_TITLE_PTS = (20, 19, 18, 17, 16)   # 장 이름 글자 크기: 한 줄에 안 들어가면 조금씩 줄인다
 
 
-def _chapter_title_pt(bd: Builder, title: str) -> int | None:
+def _roman(number: int) -> str:
+    """장 번호. 10까지는 한 글자짜리(Ⅰ~Ⅹ), 그 뒤는 글꼴에 없을 수 있어 로마자로 쓴다(XI, XII …)."""
+    if number <= len(ROMAN):
+        return ROMAN[number - 1]
+    out = ""
+    for value, sign in ((400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")):
+        out += sign * (number // value)
+        number %= value
+    return out
+
+
+def _chapter_no_width(num: str) -> int:
+    """장 번호 칸 너비. 굵은 명조 로마자의 폭(I 0.4em, 나머지 0.8em)에 칸 좌우 여백을 더해 한 줄에 들게 한다."""
+    need = sum(0.4 if ch == "I" else 0.8 for ch in num) if len(num) > 1 else 0
+    return int(max(CHAPTER_NO_EM, need + 0.3) * CHAPTER_PT * 100)
+
+
+def _chapter_title_pt(bd: Builder, title: str, chapter_no: int) -> int | None:
     """장 이름이 장 상자에 한 줄로 들어가는 글자 크기. 어떤 크기로도 안 들어가면(문장이 통째로 온 것) None."""
     look = bd.look
     spaced = " ".join(title) if len(title) <= 3 else title
-    room = look.text_width - int(1.9 * CHAPTER_PT * 100) - 567 - 567 - 425
+    room = look.text_width - _chapter_no_width(_roman(chapter_no)) - 567 - 567 - 425
     need = text_width_em(spaced, look.title_font)
     return next((pt for pt in CHAPTER_TITLE_PTS if need * pt * 100 <= room), None)
 
@@ -1197,8 +1215,8 @@ def _chapter_head(bd: Builder, chapter_no: int, title: str, title_pt: int = CHAP
     """계획안 장 머리: [Ⅰ](파란 칸, 흰 굵은 명조 숫자) 틈 [목 적](아주 옅은 파랑 칸). 둘 다 가는 검은 테두리."""
     look = bd.look
     pt = CHAPTER_PT
-    w_num, w_gap = int(1.9 * pt * 100), 567
-    num = ROMAN[(chapter_no - 1) % len(ROMAN)]
+    num = _roman(chapter_no)
+    w_num, w_gap = _chapter_no_width(num), 567
     # 명조: 헤드라인 글꼴의 Ⅰ Ⅱ 는 막대처럼 보인다
     cid_num = bd.styles.char(look.body_font, pt, bold=True, color="#FFFFFF")
     cid_title = bd.styles.char(look.title_font, title_pt)
@@ -1254,7 +1272,7 @@ def _render_blocks(bd: Builder, blocks: list[dict]) -> None:
             continue
         if kind == "chapter":
             title = _plain(b["text"]).strip()
-            title_pt = _chapter_title_pt(bd, title)
+            title_pt = _chapter_title_pt(bd, title, chapter_no + 1)
             if title_pt is None:
                 # 장 이름 자리에 문장이 통째로 왔다(상자 밖으로 넘친다): 장으로 세지 않고 본문 문단으로
                 bd.warnings.append(f"{i + 1}번째 블록: 장 이름이 너무 길어 장 머리 대신 본문 문단으로 넣었습니다.")

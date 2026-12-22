@@ -7,9 +7,11 @@ from helpers import SECRET, check, compose, finish, local_path, request, rpc, se
 
 import json  # noqa: E402
 import tempfile  # noqa: E402
+from http.client import HTTPException  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import validate as validate_mod  # noqa: E402
+from mcp_server.protocol import base_url  # noqa: E402
 
 from plan_samples import SCIENCE_FAIR  # noqa: E402
 
@@ -25,6 +27,35 @@ status, reply = rpc(port, "ping")
 check("ping", status == 200 and reply["result"] == {})
 status, reply = rpc(port, "tools/call", {"name": "unknown_hwpx", "arguments": {}})
 check("unknown tool → -32602", reply.get("error", {}).get("code") == -32602, str(reply))
+
+
+# 잘못된 요청에도 연결을 끊지 않고 JSON 오류로 답한다
+def raw_rpc(text: str) -> tuple[int, dict]:
+    try:
+        status, _, data = request(port, "POST", f"/mcp/{SECRET}", text.encode(), {"Content-Type": "application/json"})
+        return status, json.loads(data)
+    except (OSError, HTTPException, ValueError) as exc:
+        return 0, {"error": {"code": repr(exc)}}
+
+
+CALL = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%s,"arguments":%s}}'
+for label, text, code in (("tool name is a list", CALL % ('["read_hwpx"]', "{}"), -32602),
+                          ("tool name is an object", CALL % ('{"a":1}', "{}"), -32602),
+                          ("tool name has half a character", CALL % ('"\\ud800"', "{}"), -32602),
+                          ("method has half a character", '{"jsonrpc":"2.0","id":1,"method":"\\ud800"}', -32601),
+                          ("5,000-digit id", '{"jsonrpc":"2.0","id":%s,"method":"ping"}' % ("9" * 5000), -32700),
+                          ("5,000-digit argument", CALL % ('"create_hwpx"', '{"title":%s}' % ("9" * 5000)), -32700)):
+    status, reply = raw_rpc(text)
+    check(f"bad request is answered: {label}", reply.get("error", {}).get("code") == code, f"{status} {str(reply)[:200]}")
+status, reply = raw_rpc('{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}')
+check("id with half a character comes back as sent", status == 200 and reply.get("id") == "\ud800", str(reply)[:200])
+
+# 링크 주소: 인증서를 받을 수 없는 내부 주소는 http, 인터넷 주소는 https
+for host, scheme in (("localhost:8000", "http"), ("127.0.0.1:8000", "http"), ("192.168.0.12:8000", "http"), ("10.1.2.3", "http"),
+                     ("172.20.10.4:8000", "http"), ("100.101.102.103:8000", "http"), ("MY-PC:8000", "http"), ("my-pc.local:8000", "http"),
+                     ("example.com", "https"), ("192.168.0.12.example.com", "https"), ("local.example.com", "https"),
+                     ("8.8.8.8", "https"), ("172.32.0.1", "https")):
+    check(f"link scheme: {host} → {scheme}", base_url(host) == f"{scheme}://{host.lower()}", str(base_url(host)))
 
 err, res = compose(port, SCIENCE_FAIR)
 check("compose: ok", not err and res["download_url"].startswith(f"http://127.0.0.1:{port}/download?d="), str(res)[:300])

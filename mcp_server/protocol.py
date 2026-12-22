@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import sys
@@ -37,7 +38,6 @@ MAX_BODY_BYTES = 9 * 1024 * 1024    # base64 파일 두 개(각 3MB → 약 4MB)
 SUPPORTED_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 DEFAULT_VERSION = "2025-06-18"
 HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$")
-LOCAL_HOSTS = ("localhost", "127.0.0.1")
 ROUTES = ("home", "mcp", "download", "short", "upload")
 MCP_PATH_RE = re.compile(r"^/mcp/([^/]{1,200})/?$")
 SHORT_PATH_RE = re.compile(r"^/d/([^/]{1,100})/?$")
@@ -67,7 +67,7 @@ def _log_call(name: str, started: float, outcome: str) -> None:
 
 def _call_tool(params: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
     name = params.get("name")
-    func = file_tools.TOOL_FUNCS.get(name)
+    func = file_tools.TOOL_FUNCS.get(name) if isinstance(name, str) else None
     if func is None:
         raise KeyError(name)
     args = params.get("arguments") or {}
@@ -146,10 +146,18 @@ def resolve_route(raw_path: str) -> tuple[str, str | None]:
     return "none", None
 
 
+def _is_local(name: str) -> bool:
+    """인증서를 받을 수 없는 내부 주소인가: 이 컴퓨터, 공유기 안 IP(192.168.…), 점 없는 컴퓨터 이름, .local."""
+    try:
+        return not ipaddress.ip_address(name).is_global
+    except ValueError:
+        return "." not in name or name.endswith(".local")
+
+
 def base_url(host: str | None) -> str | None:
     if not host or not HOST_RE.match(host):
         return None
-    scheme = "http" if host.split(":")[0].lower() in LOCAL_HOSTS else "https"
+    scheme = "http" if _is_local(host.split(":")[0].lower()) else "https"
     return f"{scheme}://{host.lower()}"
 
 
@@ -203,7 +211,11 @@ class McpHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _send_json(self, status: int, obj: Any) -> None:
-        self._send(status, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+        try:
+            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError:                    # 요청에 든 짝 없는 유니코드 조각(\ud800)을 되돌려 줄 때
+            body = json.dumps(obj).encode("ascii")
+        self._send(status, body)
 
     def _send_text(self, status: int, text: str) -> None:
         self._send(status, text.encode("utf-8"), "text/plain; charset=utf-8")
@@ -311,7 +323,7 @@ class McpHandler(BaseHTTPRequestHandler):
             raw = self.rfile.read(int(length_raw))
         try:
             msg = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):   # 아주 깊이 겹친 JSON 포함
+        except (ValueError, RecursionError):   # UTF-8·JSON이 아닌 것, 4,300자리가 넘는 정수, 아주 깊이 겹친 JSON
             return self._send_json(400, _rpc_error(None, -32700, "Parse error"))
         if isinstance(msg, list):
             return self._send_json(400, _rpc_error(None, -32600, "Batch requests are not supported"))
