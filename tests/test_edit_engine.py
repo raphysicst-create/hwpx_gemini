@@ -79,6 +79,26 @@ err, res, out = edit(create("2027학년도 3.25 계획"), [("2027학년도", "20
 check("number: whole year and day after a dot change", not err
       and "2028학년도 3.26" in text_of(sections(out)["Contents/section0.xml"]), str(res)[:300])
 
+for label, line, changes, expected, noted in (
+        ("unit after a decimal", "물 1.2kg, 모래 2kg, 0.5%와 5%", [("2kg", "3kg"), ("5%", "7%")],
+         "물 1.2kg, 모래 3kg, 0.5%와 7%", ("'1.2kg'", "'0.5%'")),
+        ("whole part of a decimal", "물 약 1.2kg, 약 1 묶음", [("약 1", "약 2")], "물 약 1.2kg, 약 2 묶음", ("'약 1.2'",)),
+        ("whole decimal", "물 1.2kg", [("1.2kg", "1.5kg")], "물 1.5kg", ()),
+        ("day in a date still changes", "운영 3.25(금)", [("25(금)", "26(토)")], "운영 3.26(토)", ())):
+    err, res, out = edit(create(line), changes)
+    text, notes = ("", "") if err else (text_of(sections(out)["Contents/section0.xml"]), " ".join(res.get("notes", [])))
+    check(f"decimal: {label}", expected in text and all(n in notes for n in noted)
+          and bool(noted) == ("더 긴 숫자" in notes), str(res)[:200] + text)
+dates = etree.Element("root")                     # 문서를 만들 때는 날짜 표기가 다듬어지므로 엔진에 바로 넣는다
+etree.SubElement(etree.SubElement(etree.SubElement(dates, HP + "p"), HP + "run"), HP + "t").text = "2027.3.25까지, 2027.3.25"
+edit_hwpx.replace_text(dates, {"25까지": "28까지", "2027.3": "2027.4"})
+check("decimal: dates with a year are not decimals", text_of(dates) == "2027.4.28까지, 2027.4.25", text_of(dates))
+started = time.process_time()
+long = etree.Element("root")
+etree.SubElement(etree.SubElement(etree.SubElement(long, HP + "p"), HP + "run"), HP + "t").text = "1." * 300_000 + "2kg"
+edit_hwpx.replace_text(long, {"1.": "3."})
+check("decimal: long dotted digits stay fast", time.process_time() - started < 8, f"{time.process_time() - started:.1f}s")
+
 # ---------------------------------------------------------------- 무작위 대조: 글은 단순한 한 번 치환과 같고, 안 바뀐 글자는 제 모양
 rng = random.Random(20261222)
 

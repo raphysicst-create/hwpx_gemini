@@ -965,8 +965,26 @@ def _digits(text: str, start: int, end: int) -> bool:
     return 0 <= start and end <= len(text) and text[start:end].isdecimal()
 
 
+# '1.2kg'처럼 뒤에 단위가 붙은 소수. '3.25(금)'·'2027.3.25'는 날짜일 수 있어 소수로 보지 않는다
+DECIMAL_RE = re.compile(r"(?<![\d.])\d{1,12}\.\d{1,12}(?=[^\W\d_]|[%‰℃°])")
+
+
+def _cuts_decimal(text: str, start: int, end: int) -> bool:
+    """text[start:end]의 한쪽 끝이 소수의 점에 닿았는가: '1.2kg' 속 '2kg', '약 1.2kg' 속 '약 1'."""
+    for dot in (start - 1, end):
+        if text[max(dot, 0):dot + 1] == "." and _digits(text, dot - 1, dot) and _digits(text, dot + 1, dot + 2):
+            left = dot
+            while left > max(dot - 13, 0) and text[left - 1].isdecimal():
+                left -= 1
+            if DECIMAL_RE.match(text, left):
+                return True
+    return False
+
+
 def _cuts_number(text: str, start: int, end: int) -> bool:
-    """text[start:end]가 더 긴 숫자의 한 토막인가: '25명' 속 '5명', '1,150,000' 속 '150,000'."""
+    """text[start:end]가 더 긴 숫자의 한 토막인가: '25명' 속 '5명', '1,150,000' 속 '150,000', '1.2kg' 속 '2kg'."""
+    if _cuts_decimal(text, start, end):
+        return True
     if _digits(text, start, start + 1):
         if _digits(text, start - 1, start):
             return True
@@ -985,11 +1003,11 @@ def _cuts_number(text: str, start: int, end: int) -> bool:
 def _whole_number_sample(text: str, start: int, end: int) -> str:
     """알릴 때 보일 글: 토막이 난 숫자 전체와 옛 글."""
     left, right = start, end
-    while left > max(start - 20, 0) and (text[left - 1].isdecimal() or text[left - 1] == ","):
+    while left > max(start - 20, 0) and (text[left - 1].isdecimal() or text[left - 1] in ",."):
         left -= 1
-    while right < min(end + 20, len(text)) and (text[right].isdecimal() or text[right] == ","):
+    while right < min(end + 20, len(text)) and (text[right].isdecimal() or text[right] in ",."):
         right += 1
-    return text[left:right].strip(",")
+    return text[left:right].strip(",.")
 
 
 def _find_hits(
