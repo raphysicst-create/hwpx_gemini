@@ -27,8 +27,11 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from lxml import etree
 
-from hwpx_fields import cell_budget_errors, collect_fields, fill_field, resolve_fields, settle, snapshot
-from page_guard import _parse_header, collect_text_budget_profile
+from hwpx_fields import (
+    cell_budget_errors, collect_fields, fill_field, lines_over, put_lines, resolve_fields, settle, snapshot,
+)
+from hwpx_labels import fill_spots, has_blanks, is_blank_text, line_spots
+from page_guard import BlankRoom, _char_heights_by_id, _parse_header, collect_text_budget_profile
 
 NS = {
     "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
@@ -1141,6 +1144,11 @@ def set_cells(root: etree._Element, targets: Iterable[CellTarget]) -> int:
                              "바깥 제목의 실제 문단 또는 내부 셀을 선택하세요")
     changed = 0
     for target, cell in selected:
+        if "\n" in target.text and is_blank_text(_node_text(cell)):
+            _put_text_preserving_first_run(cell, "")        # 빈 칸에 여러 줄: 문단을 늘리지 않고 줄바꿈으로 넣는다
+            put_lines(_text_nodes(cell)[0], target.text)
+            changed += 1
+            continue
         if patch_text_nodes(_text_nodes(cell), target.text):
             _remove_linesegarrays(cell)
             changed += 1
@@ -1152,6 +1160,28 @@ def set_cells(root: etree._Element, targets: Iterable[CellTarget]) -> int:
             )
         changed += 1
     return changed
+
+
+def _blank_paragraph(paragraphs: list[etree._Element], index: int) -> etree._Element:
+    if index >= len(paragraphs):
+        raise SystemExit(f"문단 인덱스 범위 초과: {index} (문서 문단 수: {len(paragraphs)})")
+    return paragraphs[index]
+
+
+def _blank_budget_errors(paragraph: etree._Element, values: dict[int, str], room: BlankRoom) -> list[str]:
+    """줄 속 빈자리: 채운 줄이 빈자리 너비(본문이면 한 줄)를, 표 칸 안이면 칸 크기를 넘는지."""
+    names = ", ".join(repr(text[:20]) for text in values.values())
+    if any("\n" in text for text in values.values()):
+        raise SystemExit(f"줄 속 빈자리에는 줄바꿈을 넣을 수 없습니다: {names}")
+    found = line_spots(paragraph)
+    if found is None or not has_blanks(found[1], values):
+        raise SystemExit(f"문단에 채울 빈자리가 없습니다: {names}")
+    line, spots = found
+    cell = next(paragraph.iterancestors(f"{{{NS['hp']}}}tc"), None)
+    used, limit = room.cell(cell) if cell is not None else (_normalized_len(line.text), room.line(paragraph))
+    after = used + sum(_normalized_len(text) - _normalized_len(line.text[spots[n].start:spots[n].end])
+                       for n, text in values.items())
+    return [f"빈자리 {names}: 줄 글자 수 초과: max={limit}, input={after}"] if after > limit else []
 
 
 def _budget_cells_by_coord(input_path: Path) -> dict[tuple[int, int, int, int], int]:
@@ -1188,6 +1218,7 @@ def preflight_text_budget(
     paragraphs: Iterable[ParagraphTarget],
     max_hangul_run: int,
     fields: dict[str, str] | None = None,
+    blanks: dict[int, dict[int, str]] | None = None,
 ) -> list[str]:
     """예산·품질 검사. 품질 오류는 멈추고, 칸 너비를 넘는 글은 목록으로 돌려준다(막지 않는다)."""
     errors: list[str] = []
@@ -1209,8 +1240,19 @@ def preflight_text_budget(
             errors.extend(_quality_errors(f"누름틀 {name[:40]!r}", text, max_hangul_run))
         budget_errors.extend(cell_budget_errors(resolve_fields(collect_fields(section_root), fields),
                                                 _parse_header(input_path)))
+    heights = _char_heights_by_id(_parse_header(input_path)) if cells or blanks else {}
+    room = BlankRoom(heights)
+    if blanks:
+        every = list(section_root.iter(f"{{{NS['hp']}}}p"))
+        for index, values in blanks.items():
+            for text in values.values():
+                errors.extend(_quality_errors(f"문단 {index}의 빈자리", text, max_hangul_run))
+            budget_errors.extend(_blank_budget_errors(_blank_paragraph(every, index), values, room))
     for cell in cells:
-        if cell_edit_block_reason(_find_cell(section_root, cell)):
+        element = _find_cell(section_root, cell)
+        if is_blank_text(_node_text(element)) and (over := lines_over(element, cell.text, heights)):
+            budget_errors.append(f"셀 table={cell.table_index}, row={cell.row}, col={cell.col}, {over}")
+        if cell_edit_block_reason(element):
             errors.append(f"복합 셀 전체 치환 금지: table={cell.table_index}, row={cell.row}, col={cell.col}")
         errors.extend(
             _quality_errors(
@@ -1290,7 +1332,9 @@ def _pack_from_original(
     paragraphs: list[ParagraphTarget],
     fields: dict[str, str] | None = None,
     skipped: dict[str, list[str]] | None = None,
+    blanks: dict[int, dict[int, str]] | None = None,
 ) -> tuple[int, int, int, int]:
+    """blanks: 문단 번호 → {그 문단의 몇 번째 빈자리: 글}. (치환 수, 칸 수, 문단 수, 채운 누름틀 수)를 돌려준다."""
     if (input_path.resolve() == output_path.resolve()
             or (output_path.exists() and input_path.samefile(output_path))):
         raise SystemExit("원본을 덮어쓰지 않습니다. 별도 출력 사본 경로를 선택하세요")
@@ -1312,9 +1356,12 @@ def _pack_from_original(
         all_fields = collect_fields(root)
         before = snapshot(all_fields)
         targets = resolve_fields(all_fields, fields or {})
+        every = list(root.iter(f"{{{NS['hp']}}}p")) if blanks else []
         text_changes = replace_text(root, replacements, skipped=skipped)
         cell_changes = set_cells(root, cells)
         paragraph_changes = set_paragraphs(root, paragraphs, char_styles)
+        for index, values in (blanks or {}).items():
+            fill_spots(_blank_paragraph(every, index), values)
         filled = [item for item, text in targets if fill_field(item, text)]
         settle(before, filled)
 

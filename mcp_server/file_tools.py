@@ -44,7 +44,9 @@ import edit_hwpx  # noqa: E402
 import finalize_hwpx  # noqa: E402
 import fix_namespaces  # noqa: E402
 import hwpx_fields  # noqa: E402
+import hwpx_labels  # noqa: E402
 import hwpx_slots  # noqa: E402
+import page_guard  # noqa: E402
 import text_extract  # noqa: E402
 
 MAX_REPLACEMENT_GROWTH = 200_000      # 치환으로 늘어날 글자 수 추정 상한
@@ -52,11 +54,13 @@ MAX_EDIT_CHAIN = 20                   # 링크 하나에 담는 고치기 횟수
 MAX_TEXT_OUT_CHARS = 300_000          # read_hwpx가 돌려줄 글 상한
 MAX_SLOTS_OUT = 3000
 MAX_FIELDS_OUT = MAX_SLOT_VALUES         # 한 번에 채울 수 있는 수만큼 보여 준다
+MAX_BLANKS_OUT = 150                    # 이름표 빈칸은 이만큼만 보여 준다(빈 명단이 길면 답이 너무 커진다). 채우기는 모두 된다
 HANGUL_RUN_LIMIT = 24                 # 원작 edit_hwpx 기본값: 띄어쓰기 없이 붙은 한글 글자 수 상한
 FORMATS = ("plain", "markdown", "structure")
 SECTION_NAME_RE = re.compile(r"Contents/section\d+\.xml")
-FIELDS_USAGE = ("이름 붙은 빈칸(누름틀)입니다. edit_hwpx의 fields=[{\"name\": \"이름\", \"text\": \"글\"}]로 채웁니다. "
-                "filled가 false인 칸의 안내문은 인쇄되지 않습니다.")
+FIELDS_USAGE = ("이름으로 채우는 빈칸입니다. edit_hwpx의 fields=[{\"name\": \"이름\", \"text\": \"글\"}]로 채웁니다. "
+                "slot이 없는 것은 누름틀(filled가 false면 안내문은 인쇄되지 않음), slot이 있는 것은 '성명' 같은 이름표 옆 빈칸입니다. "
+                "shape가 있으면 그 틀(예: 년 월 일)까지 바꿔 쓸 글 전체를 넣습니다. 사용자가 준 값만 채우고 모르는 칸은 비워 둡니다.")
 BUDGET_ERROR = ("글자 예산(칸 크기)을 넘는 글이 있어 고치지 않았습니다. 더 짧은 글로 다시 부르세요. "
                 "allow_over_budget은 사용자가 길어도 된다고 할 때만 켭니다: ")
 
@@ -140,11 +144,10 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
     edit["r"] = edit_request({**edit, "r": unit_replacements(doc_text, replacements)})["r"]
     if not edit["s"] and not any(old in doc_text for old in edit["r"]):
         raise ToolError("바뀐 글이 없습니다. " + not_found_note(missing))
-    prefix = hwpx_fields.SLOT_PREFIX
-    fields = {key[len(prefix):]: text for key, text in edit["s"].items() if key.startswith(prefix)}
+    names = _name_slots(source, edit)
+    fields, blanks, plain = _split_slots(edit["s"])
     try:
-        paragraphs, cells = edit_hwpx._targets_from_slots(
-            {key: text for key, text in edit["s"].items() if not key.startswith(prefix)})
+        paragraphs, cells = edit_hwpx._targets_from_slots(plain)
     except SystemExit as exc:
         raise ToolError(str(exc.code))
     except (ValueError, IndexError) as exc:
@@ -153,15 +156,17 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
     original_text = _call_script(text_extract.extract_plain, source, include_tables=True)
     budget = budget_replacements(original_text, edit["r"])
     over = _call_script(edit_hwpx.preflight_text_budget, source, budget, cells, paragraphs, HANGUL_RUN_LIMIT,
-                        fields)
+                        fields, blanks)
     if over and not edit["o"]:
-        raise ToolError(BUDGET_ERROR + "; ".join(over[:5])[:600])
+        raise ToolError(BUDGET_ERROR + "; ".join(_with_names(over[:5], names))[:600])
     packed = output.with_name(output.stem + "-packed.hwpx")
     skipped: dict[str, list[str]] = {}
     text_n, cell_n, para_n, field_n = _call_script(
-        edit_hwpx._pack_from_original, source, packed, edit["r"], cells, paragraphs, fields, skipped)
+        edit_hwpx._pack_from_original, source, packed, edit["r"], cells, paragraphs, fields, skipped, blanks)
     partial = [f"더 긴 숫자의 일부라 바꾸지 않음: {', '.join(map(repr, found))} 속 {old[:40]!r}. "
                "이 숫자도 바꾸려면 숫자 전체를 옛 글로 넣으세요" for old, found in list(skipped.items())[:10]]
+    named_cells = sum(key.startswith("cell:") for key in names)
+    cell_n, field_n = cell_n - named_cells, field_n + named_cells + sum(map(len, blanks.values()))
     if not (text_n or cell_n or para_n or field_n):
         raise ToolError("바뀐 글이 없습니다. " + (". ".join(partial) if partial and not missing else
                                             ". ".join([*partial, not_found_note(missing)])))
@@ -172,6 +177,45 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
             "warnings": partial + unit_warnings(original_text, _call_script(
                 text_extract.extract_plain, output, include_tables=True))}
     return info, over
+
+
+def _name_slots(source: Path, edit: dict[str, Any]) -> dict[str, str]:
+    """이름표 빈칸의 이름('field:성명')을 실제 자리('cell:0:0:1')로 바꿔 edit에 적는다. {자리: 이름}을 돌려준다.
+    링크에는 자리가 남으므로 다시 만들 때 이름을 또 찾지 않는다. 누름틀 이름은 그대로 둔다."""
+    prefix = hwpx_fields.SLOT_PREFIX
+    wanted = {key[len(prefix):]: text for key, text in edit["s"].items() if key.startswith(prefix)}
+    if not wanted:
+        return {}
+    fields, slots = _call_script(hwpx_fields.split_names, _call_script(hwpx_slots._parse_section, source), wanted)
+    rest = {key: text for key, text in edit["s"].items() if not key.startswith(prefix)}
+    if both := [slots[key][0] for key in slots if key in rest]:
+        raise ToolError(f"같은 빈칸을 fields와 slot_changes로 함께 고치려 합니다: {both[0][:40]!r}")
+    filled = {key: value for key, value in slots.items() if value[1].strip()}         # 빈 글이면 빈칸 그대로
+    edit["s"] = {**rest, **{prefix + name: text for name, text in fields.items()},
+                 **{key: text for key, (_, text) in filled.items()}}
+    return {key: name for key, (name, _) in filled.items()}
+
+
+def _split_slots(slots: dict[str, str]) -> tuple[dict[str, str], dict[int, dict[int, str]], dict[str, str]]:
+    """자리 고치기 → (누름틀 이름: 글, 문단 번호: {몇 번째 빈자리: 글}, 나머지 p:·cell: 자리)."""
+    fields: dict[str, str] = {}
+    blanks: dict[int, dict[int, str]] = {}
+    plain: dict[str, str] = {}
+    for key, text in slots.items():
+        if key.startswith(hwpx_fields.SLOT_PREFIX):
+            fields[key[len(hwpx_fields.SLOT_PREFIX):]] = text
+        elif key.startswith(hwpx_labels.BLANK_PREFIX):
+            paragraph, n = key[len(hwpx_labels.BLANK_PREFIX):].split(":")
+            blanks.setdefault(int(paragraph), {})[int(n)] = text
+        else:
+            plain[key] = text
+    return fields, blanks, plain
+
+
+def _with_names(errors: list[str], names: dict[str, str]) -> list[str]:
+    """예산 오류 앞에 그 칸의 이름을 붙인다."""
+    places = {"table={}, row={}, col={},".format(*key.split(":")[1:4]): name for key, name in names.items() if key.startswith("cell:")}
+    return [next((f"{name[:40]!r} 칸: " for place, name in places.items() if place in error), "") + error for error in errors]
 
 
 def edited_name(name: str) -> str:
@@ -250,15 +294,21 @@ def tool_read_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> d
     result: dict[str, Any] = {"format": fmt, "filename": src.filename, "text": text[:MAX_TEXT_OUT_CHARS]}
     if src.claims is not None and "fid" in src.claims:
         result["file_id"] = src.claims["fid"]
-    if fields:
-        result["fields"], result["fields_usage"] = fields, FIELDS_USAGE
+    result.update(fields)
     if len(text) > MAX_TEXT_OUT_CHARS:
         result["truncated"] = f"글이 길어 앞 {MAX_TEXT_OUT_CHARS:,}자만 줍니다(전체 {len(text):,}자)."
     return result
 
 
-def _fields(path: Path) -> list[dict[str, Any]]:
-    return hwpx_fields.describe_fields(hwpx_slots._parse_section(path), MAX_FIELDS_OUT)
+def _fields(path: Path) -> dict[str, Any]:
+    """채울 빈칸이 있으면 {"fields": 누름틀 다음 이름표 빈칸, "fields_usage": 쓰는 법}."""
+    root = hwpx_slots._parse_section(path)
+    found = hwpx_fields.describe_fields(root, MAX_FIELDS_OUT)
+    blanks, more = hwpx_fields.describe_blanks(root, page_guard._parse_header(path), MAX_BLANKS_OUT)
+    if not (found or blanks):
+        return {}
+    note = f" 빈칸 {more}개는 목록에서 줄였습니다. '성명#40'처럼 같은 방식의 이름으로 채울 수 있습니다." if more else ""
+    return {"fields": found + blanks, "fields_usage": FIELDS_USAGE + note}
 
 
 def _structure(path: Path) -> str:
@@ -283,7 +333,11 @@ def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> 
         profile = _call_script(hwpx_slots.collect_slots, src.path, 80,
                                include_empty_cells=bool(args.get("include_empty_cells", True)))
         fields = _call_script(_fields, src.path)
+        room = _call_script(edit_hwpx._budget_cells_by_coord, src.path)
     slots = profile["slots"]
+    for slot in slots:
+        if slot.get("empty"):                     # 빈 칸의 예산은 0이 아니라 칸 크기다
+            slot["max_chars"] = room.get((slot["table"], slot["row"], slot["col"], 0), 0)
     result: dict[str, Any] = {
         "usage": "edit_hwpx의 slot_values에 {\"p:12\": \"본문\", \"cell:0:2:1\": \"값\"} 모양으로 넣는다. "
                  "max_chars(띄어쓰기 뺀 글자 수)를 넘으면 거부된다.",
@@ -292,8 +346,7 @@ def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> 
         "blocked_slots": profile["blocked_slots"][:MAX_SLOTS_OUT],
         "warnings": profile["warnings"],
     }
-    if fields:
-        result["fields"], result["fields_usage"] = fields, FIELDS_USAGE
+    result.update(fields)
     if len(slots) > MAX_SLOTS_OUT:
         result["truncated"] = f"자리가 많아 앞 {MAX_SLOTS_OUT}개만 줍니다(전체 {len(slots)}개)."
     return result

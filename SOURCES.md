@@ -47,6 +47,7 @@
 | 이 저장소 경로 | 비고 |
 |---|---|
 | `scripts/hwpx_fields.py` | 누름틀 찾기·채우기 |
+| `scripts/hwpx_labels.py` | 이름표가 붙은 빈칸(표의 '성명' 옆 칸, '성명: ____') 찾기·채우기 |
 | `mcp_server/compose.py` | 계획(안)·일반 문서 모양 엔진(블록 → 본문 XML). 원작에 없음 |
 | `mcp_server/hwpx_styles.py` | 서식표(글자·문단·테두리 모양) 만들기. 원작 `templates/base/Contents/header.xml`을 읽어 그 위에 더한다 |
 | `mcp_server/fixups.py` | 날짜·요일·금액 표기 바로잡기, 빈칸 찾기 |

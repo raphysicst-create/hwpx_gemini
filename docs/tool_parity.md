@@ -26,7 +26,8 @@
 | `check_hwpx` · `reference_base64` | `check_hwpx` · `reference_base64` (또는 `reference_link` · `reference_path`) | page_guard 비교 |
 | `check_hwpx` · `gonmun_lint` | `check_hwpx` · `gonmun_lint` | 원작 문서 문체 검사. 골라 쓰는 항목(기본 거짓) |
 
-첫 판에 없던 칸: `edit_hwpx` · `fields`(누름틀 채우기)와 `read_hwpx`·`slots_hwpx` 결과의 `fields`(누름틀 목록). 시험 `tests/test_fields.py`.
+첫 판에 없던 칸: `edit_hwpx` · `fields`(누름틀·이름표 옆 빈칸 채우기)와 `read_hwpx`·`slots_hwpx` 결과의 `fields`(그 목록). 시험 `tests/test_fields.py`, `tests/test_labels.py`.
+`slots_hwpx`의 빈 표 칸 `max_chars`는 0이 아니라 칸 크기로 어림한 글자 수다(원작은 0).
 
 빠진 칸: 1개(`create_hwpx` · `template`, 이유 위).
 

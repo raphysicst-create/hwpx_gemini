@@ -10,12 +10,13 @@ from typing import Any
 
 from mcp_server.tools import ToolError
 
+from hwpx_labels import BLANK_PREFIX
 from hwpx_fields import SLOT_PREFIX  # noqa: E402  (tools가 scripts/를 sys.path에 넣는다)
 
 MAX_SLOT_VALUES = 500
 MAX_TEXT_VALUE_CHARS = 5000
 MAX_TOTAL_INPUT_CHARS = 200_000
-SLOT_KEY_RE = re.compile(r"^(p:\d{1,6}|cell:\d{1,4}:\d{1,4}:\d{1,4}(:0)?|" + SLOT_PREFIX + r"\S.*)$")
+SLOT_KEY_RE = re.compile(r"^(p:\d{1,6}|cell:\d{1,4}:\d{1,4}:\d{1,4}(:0)?|" + BLANK_PREFIX + r"\d{1,6}:\d{1,3}|" + SLOT_PREFIX + r"\S.*)$")
 WHITESPACE_RE = re.compile(r"([\s\u3000]+)")
 EDIT_GUIDANCE = ("read_hwpx(format=plain)에 나온 글을 그대로 옛 글로 쓰거나 "
                  "slots_hwpx의 자리로 slot_changes를 쓰세요")
@@ -58,7 +59,7 @@ def _merge_changes(values: dict[str, str], changes: Any, label: str, key: str, v
 
 
 def _field_changes(fields: Any) -> list[dict[str, Any]] | None:
-    """누름틀 채우기 [{name, text}](또는 {이름: 글}) → 자리 고치기 목록."""
+    """빈칸(누름틀·이름표 옆 칸) 채우기 [{name, text}](또는 {이름: 글}) → 자리 고치기 목록."""
     if fields is None:
         return None
     if isinstance(fields, dict):
@@ -71,13 +72,13 @@ def _field_changes(fields: Any) -> list[dict[str, Any]] | None:
             raise ToolError("fields: 각 항목에 name·text가 있어야 합니다.")
         name = " ".join(item["name"].split())
         if not name:
-            raise ToolError("fields: 누름틀 이름(name)이 비었습니다.")
+            raise ToolError("fields: 빈칸 이름(name)이 비었습니다.")
         out.append({"slot": SLOT_PREFIX + name, "text": item["text"]})
     return out
 
 
 def edit_request(raw: dict[str, Any]) -> dict[str, Any]:
-    """도구의 배열·객체 또는 옛 링크 입력 → {s, r, o}. 누름틀은 s에 'field:<이름>'으로 담는다. 합친 뒤에도 기존 상한을 지킨다."""
+    """도구의 배열·객체 또는 옛 링크 입력 → {s, r, o}. 빈칸 채우기는 s에 'field:<이름>'으로 담는다. 합친 뒤에도 기존 상한을 지킨다."""
     slots = _merge_changes(_str_map(raw.get("s"), "slot_values"), raw.get("slot_changes"),
                            "slot_changes", "slot", "text")
     slots = _merge_changes(slots, _field_changes(raw.get("fields")), "fields", "slot", "text")

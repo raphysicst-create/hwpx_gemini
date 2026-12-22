@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""누름틀(이름이나 안내문이 붙은 빈칸) 찾기와 채우기.
+"""누름틀(이름이나 안내문이 붙은 빈칸) 찾기와 채우기. 이름표 옆 빈칸(hwpx_labels)의 목록·예산도 함께 낸다.
 
 누름틀은 <hp:fieldBegin type="CLICK_HERE" name="제목">과 짝이 되는 <hp:fieldEnd> 사이의 글이다.
 이름이 없으면 안내문("제목을 입력하세요")을 이름으로 쓴다. 이름이 겹치면 '이름#1', '이름#2'로 하나씩 가리킨다.
@@ -17,8 +17,15 @@ from typing import Any
 
 from lxml import etree
 
+from hwpx_labels import SEAL_RE, Blank, LabelIndex, collect_blanks, read_line
 from hwpx_slots import _all_text, _normalized_len, _preview, squeeze
-from page_guard import _char_heights_by_id, _estimated_cell_capacity, _first_run_char_height
+from page_guard import (
+    BlankRoom,
+    _cell_lines,
+    _char_heights_by_id,
+    _estimated_cell_capacity,
+    _first_run_char_height,
+)
 
 HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
 SLOT_PREFIX = "field:"                 # 고치기 목록("s")에서 누름틀을 가리키는 키의 머리
@@ -138,10 +145,46 @@ def resolve_fields(fields: list[Field], values: dict[str, str]) -> list[tuple[Fi
                 raise SystemExit(f"같은 누름틀을 두 번 채우려 합니다: {item.key[:40]!r}")
             chosen[id(item)] = (item, text)
     if missing:
-        names = ", ".join(repr(item.key[:40]) for item in fields[:MAX_NAMES_IN_ERROR])
-        raise SystemExit(f"없는 누름틀: {', '.join(repr(name[:40]) for name in missing[:10])}. "
-                         + (f"이 문서의 누름틀: {names}" if names else "이 문서에는 누름틀이 없습니다"))
+        raise SystemExit(_missing_names(missing, [item.key for item in fields]))
     return list(chosen.values())
+
+
+def _missing_names(missing: list[str], known: list[str]) -> str:
+    names = ", ".join(repr(name[:40]) for name in known[:MAX_NAMES_IN_ERROR])
+    return (f"없는 빈칸 이름: {', '.join(repr(name[:40]) for name in missing[:10])}. "
+            + (f"이 문서의 빈칸: {names}. 이미 글이 든 칸은 changes로 바꾸세요" if names else
+               "이 문서에는 누름틀이 없습니다(이름표가 붙은 빈칸도 없음)"))
+
+
+def name_blanks(root: etree._Element, fields: list[Field]) -> list[Blank]:
+    return collect_blanks(root, {squeeze(name) for item in fields for name in (item.key, item.label)})
+
+
+def split_names(root: etree._Element, values: dict[str, str]) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """채울 이름들 → (누름틀 이름: 글, 이름표 빈칸의 자리 키: (이름, 글)). 누름틀이 먼저다."""
+    fields = collect_fields(root)
+    known = {squeeze(name) for item in fields for name in (item.key, item.label)}
+    if all(squeeze(name) in known for name in values):
+        return values, {}
+    blanks = name_blanks(root, fields)
+    index = LabelIndex(blanks)
+    in_fields: dict[str, str] = {}
+    slots: dict[str, tuple[str, str]] = {}
+    missing = []
+    for name, text in values.items():
+        if squeeze(name) in known:
+            in_fields[name] = text
+            continue
+        blank = index.find(name)
+        if blank is None:
+            missing.append(name)
+        elif blank.slot in slots:
+            raise SystemExit(f"같은 빈칸을 두 번 채우려 합니다: {blank.name[:40]!r}")
+        else:
+            slots[blank.slot] = (blank.name, text)
+    if missing:
+        raise SystemExit(_missing_names(missing, [item.key for item in fields] + [blank.name for blank in blanks if not blank.filled]))
+    return in_fields, slots
 
 
 def fill_field(item: Field, text: str) -> bool:
@@ -159,11 +202,16 @@ def fill_field(item: Field, text: str) -> bool:
         parent = item.begin.getparent()
         (parent if parent.tag == HP + "ctrl" else item.begin).addnext(target)
         item.nodes = [target]
+    put_lines(target, text)
+    return True
+
+
+def put_lines(target: etree._Element, text: str) -> None:
+    """hp:t에 글을 넣는다. 줄바꿈은 문단을 늘리지 않고 hp:lineBreak로 넣는다."""
     first, *rest = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     target.text = first
     for line in rest:
         etree.SubElement(target, HP + "lineBreak").tail = line
-    return True
 
 
 def snapshot(fields: list[Field]) -> list[tuple[Field, str, bool]]:
@@ -206,6 +254,41 @@ def cell_budget_errors(targets: list[tuple[Field, str]], header: etree._Element 
             names = ", ".join(repr(item.key[:40]) for item, _ in inside[:5])
             errors.append(f"누름틀 {names}이 든 칸의 글자 수 초과: max={limit}, input={after}")
     return errors
+
+
+def _blank_room(blank: Blank, room: BlankRoom) -> int:
+    """빈칸에 넣을 수 있는 글자 수(띄어쓰기 뺌)."""
+    if blank.spot is None:
+        used, total = room.cell(blank.element)
+        return total
+    hole = read_line(blank.element).text[blank.spot.start:blank.spot.end]
+    cell = _ancestor(blank.element, "tc")
+    used, total = room.cell(cell) if cell is not None else (_normalized_len(_all_text(blank.element)), room.line(blank.element))
+    return max(total - used + _normalized_len(hole), 1)
+
+
+def lines_over(cell: etree._Element, text: str, heights: dict[str, int]) -> str | None:
+    """빈 칸에 여러 줄 글을 넣을 때 칸 높이를 넘으면 그 이유. 한 줄 글은 글자 수로만 본다."""
+    if "\n" not in text:
+        return None
+    width, lines = _cell_lines(cell, _first_run_char_height(cell, heights))
+    need = sum(max(-(-_normalized_len(line) // width), 1) for line in text.split("\n"))
+    have = max(lines, len(cell.findall(HP + "subList/" + HP + "p")))
+    return f"줄 수 초과: max={have}, input={need}" if need > have else None
+
+
+def describe_blanks(root: etree._Element, header: etree._Element | None, limit: int) -> tuple[list[dict[str, Any]], int]:
+    """AI에게 보여 줄 이름표 빈칸 목록(문서 순서)과 limit을 넘어 뺀 수."""
+    room = BlankRoom(_char_heights_by_id(header))
+    out = []
+    blanks = [blank for blank in name_blanks(root, collect_fields(root)) if not blank.filled]
+    for blank in blanks[:limit]:
+        entry: dict[str, Any] = {"name": blank.name, "filled": False, "slot": blank.slot,
+                                 "max_chars": _blank_room(blank, room)}
+        if blank.shape:
+            entry["shape"] = _preview(SEAL_RE.sub("", blank.shape), 40)
+        out.append(entry)
+    return out, len(blanks) - len(out)
 
 
 def describe_fields(root: etree._Element, limit: int) -> list[dict[str, Any]]:

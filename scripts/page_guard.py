@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, List, Tuple
 
 from lxml import etree
+from hwpx_labels import line_spots, open_room
 from hwpx_slots import _normalized_len, _parse_section, owned_cells
 
 NS = {
@@ -141,8 +142,8 @@ def _int_attr(el: etree._Element | None, name: str, default: int = 0) -> int:
         return default
 
 
-def _estimated_cell_capacity(cell: etree._Element, char_height: int) -> int:
-    """Estimate a conservative single-cell text budget.
+def _cell_lines(cell: etree._Element, char_height: int) -> tuple[int, int]:
+    """Estimate a conservative single-cell text budget: (characters per line, lines).
 
     HWPX uses HWPUNIT. char height is 100x point size. A Korean glyph is roughly
     square, so using 0.95 * char_height as average advance gives a practical
@@ -160,7 +161,50 @@ def _estimated_cell_capacity(cell: etree._Element, char_height: int) -> int:
     avg_advance = max(int(char_height * 0.95), 1)
     chars_per_line = max(inner_width // avg_advance, 1)
     line_count = max(inner_height // max(int(char_height * 1.55), 1), 1)
-    return max(chars_per_line * line_count, 1)
+    return chars_per_line, line_count
+
+
+def _estimated_cell_capacity(cell: etree._Element, char_height: int) -> int:
+    chars_per_line, line_count = _cell_lines(cell, char_height)
+    return chars_per_line * line_count
+
+
+class BlankRoom:
+    """'성명: ____'처럼 채울 자리가 있는 문단의 글자 예산. 쪽 너비와 칸 글자 수는 한 번만 센다."""
+
+    def __init__(self, char_heights: dict[str, int]) -> None:
+        self.heights = char_heights
+        self._widths: dict[etree._Element, int] = {}
+        self._used: dict[etree._Element, int] = {}
+
+    def _body_width(self, section: etree._Element) -> int:
+        """본문 너비(쪽 너비 - 좌우 여백, 단이 여럿이면 나눈다). 쪽 정보가 없으면 0."""
+        if section not in self._widths:
+            page = section.find(".//hp:secPr/hp:pagePr", namespaces=NS)
+            margin = None if page is None else page.find("hp:margin", namespaces=NS)
+            columns = max(_int_attr(section.find(".//hp:colPr", namespaces=NS), "colCount", 1), 1)
+            width = _int_attr(page, "width") - sum(_int_attr(margin, side) for side in ("left", "right", "gutter"))
+            self._widths[section] = max(width // columns, 0)
+        return self._widths[section]
+
+    def cell(self, cell: etree._Element) -> tuple[int, int]:
+        """(지금 글자 수, 예산)."""
+        if cell not in self._used:
+            self._used[cell] = _normalized_len(_text_of(cell))
+        used = self._used[cell]
+        return used, max(used, _estimated_cell_capacity(cell, _first_run_char_height(cell, self.heights)))
+
+    def line(self, paragraph: etree._Element) -> int | None:
+        """표 밖 문단: 빈자리 너비, 본문이면 한 줄까지. 채울 자리가 없으면 None."""
+        found = line_spots(paragraph)
+        if found is None or all(spot.filled for spot in found[1]):
+            return None
+        line, spots = found
+        home = paragraph.getparent()
+        whole = 0
+        if home is not None and etree.QName(home).localname == "sec":
+            whole = self._body_width(home) // max(_first_run_char_height(paragraph, self.heights), 1)
+        return max(_normalized_len(line.text), open_room(line, spots), whole)
 
 
 # 원작 page_guard.py에서 그대로 옮김(표 밖 문단의 글자 예산, 2026-12-07 되살림).
@@ -192,6 +236,7 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
     root = _parse_section(hwpx_path)
     header = _parse_header(hwpx_path)
     char_heights = _char_heights_by_id(header)
+    blank_room = BlankRoom(char_heights)
     slots: list[TextSlot] = []
 
     # 원작 그대로: 표 밖·안의 모든 실제 글 문단(컨테이너 문단 제외). 예산 = 원본 글자 수(띄어쓰기 뺌).
@@ -204,20 +249,21 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
         if not text:
             text = _text_of(p)
         nospace = _normalized_len(text)
+        inside_cell = _is_inside_cell(p)
         slots.append(
             TextSlot(
                 kind="paragraph",
                 key=f"p:{idx}",
                 text_len=len(text),
                 text_len_nospace=nospace,
-                max_chars=nospace,
+                max_chars=(None if inside_cell else blank_room.line(p)) or nospace,
                 text_preview=_preview(text),
                 meta={
                     "paraPrIDRef": p.get("paraPrIDRef", ""),
                     "styleIDRef": p.get("styleIDRef", ""),
                     "pageBreak": p.get("pageBreak", ""),
                     "columnBreak": p.get("columnBreak", ""),
-                    "inside_cell": _is_inside_cell(p),
+                    "inside_cell": inside_cell,
                 },
             )
         )
