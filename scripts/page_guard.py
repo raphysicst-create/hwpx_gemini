@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, List, Tuple
 
 from lxml import etree
-from hwpx_slots import _normalized_len, owned_cells
+from hwpx_slots import _normalized_len, _parse_section, owned_cells
 
 NS = {
     "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
@@ -44,21 +44,11 @@ class TextSlot:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
-def _read_section_xml_bytes(hwpx_path: Path) -> bytes:
-    with zipfile.ZipFile(hwpx_path, "r") as zf:
-        return zf.read("Contents/section0.xml")
-
-
 def _read_header_xml_bytes(hwpx_path: Path) -> bytes | None:
     with zipfile.ZipFile(hwpx_path, "r") as zf:
         if "Contents/header.xml" not in zf.namelist():
             return None
         return zf.read("Contents/header.xml")
-
-
-def _parse_section(hwpx_path: Path) -> etree._Element:
-    section_bytes = _read_section_xml_bytes(hwpx_path)
-    return etree.parse(BytesIO(section_bytes)).getroot()
 
 
 def _parse_header(hwpx_path: Path) -> etree._Element | None:
@@ -87,9 +77,7 @@ def _preview(text: str, limit: int = 40) -> str:
 def collect_metrics(hwpx_path: Path) -> Metrics:
     root = _parse_section(hwpx_path)
 
-    paragraphs = root.xpath(".//hs:sec/hp:p", namespaces=NS)
-    if not paragraphs:
-        paragraphs = root.xpath(".//hp:p", namespaces=NS)
+    paragraphs = root.xpath(".//hp:p", namespaces=NS)
 
     page_break_count = sum(1 for p in paragraphs if p.get("pageBreak") == "1")
     column_break_count = sum(1 for p in paragraphs if p.get("columnBreak") == "1")

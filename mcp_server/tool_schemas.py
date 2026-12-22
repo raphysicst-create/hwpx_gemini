@@ -92,7 +92,8 @@ TOOLS += [
         "name": "read_hwpx",
         "title": "한글 파일 글 읽기",
         "description": "HWPX 파일의 글을 뽑는다. format=plain(문단마다 한 줄, include_tables면 표 안 글도), "
-                       "markdown(문단마다 한 줄, 표 칸 글은 들여 쓴 줄로, 구역 사이 ---), structure(글꼴·글자/문단 모양·쪽 크기·표 구조 분석)."
+                       "markdown(문단마다 한 줄, 표 칸 글은 들여 쓴 줄로, 구역 사이 ---), structure(글꼴·글자/문단 모양·쪽 크기·표 구조 분석). "
+                       "이름 붙은 빈칸(누름틀)이 있으면 fields로 알려 준다."
                        + _INPUT_WAYS,
         "inputSchema": {"type": "object", "properties": {
             **_file_fields("hwpx", _SOURCE),
@@ -118,8 +119,9 @@ TOOLS += [
         "description": (
             "양식의 글만 고치며 다시 만들지 않는다. "
             "changes=[{old,new}]가 가장 쉽다(옛 글은 read_hwpx에 나온 그대로). "
+            "누름틀은 fields=[{name,text}]로 채운다. "
             "slots_hwpx 확인 뒤 slot_changes=[{slot:'p:12',text:'새 글'}]. "
-            "replacements(옛 글→새 글)·slot_values도 병합하며 같은 키는 오류다. "
+            "replacements(옛 글→새 글)·slot_values도 합치며 같은 키는 오류. "
             "요청에 없는 새 행사에 맞지 않는 옛 값(시간·날짜·장소·금액)은 지우고 [행사 장소]처럼 대괄호 빈칸으로 둔다. "
             "새 값을 지어내지 않는다. 되묻지 않는다. "
             "글자 예산 오류면 더 짧은 글로 다시 부른다. 예산 넘김 허용은 사용자가 길어도 된다고 할 때만 켠다. "
@@ -130,7 +132,10 @@ TOOLS += [
             **_file_fields("hwpx", _SOURCE),
             "changes": {"type": "array", "items": {"type": "object", "properties": {
                 "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["old", "new"]},
-                "description": "옛 글·새 글 목록(옛 글은 read_hwpx 그대로)"},
+                "description": "옛 글·새 글 목록(옛 글은 read_hwpx 그대로, 숫자는 전체를. '5명'은 '25명'을 바꾸지 않음)"},
+            "fields": {"type": "array", "items": {"type": "object", "properties": {
+                "name": {"type": "string"}, "text": {"type": "string"}}, "required": ["name", "text"]},
+                "description": "누름틀(이름 붙은 빈칸) 채우기. name은 read_hwpx의 fields에 나온 이름. 표 밖 누름틀은 글자 예산이 없다"},
             "slot_changes": {"type": "array", "items": {"type": "object", "properties": {
                 "slot": {"type": "string"}, "text": {"type": "string"}}, "required": ["slot", "text"]},
                 "description": "자리·새 글 목록(자리는 slots_hwpx로 확인)"},

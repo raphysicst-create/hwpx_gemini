@@ -3,7 +3,7 @@
 도구(원작 hwpxskill 스크립트를 그대로 부른다)
   read_hwpx   글 뽑기(text_extract: plain·markdown) 또는 구조 보기(analyze_template: structure)
   slots_hwpx  고칠 자리 목록(hwpx_slots: p:<문단>, cell:<표>:<줄>:<칸>, 자리마다 글자 예산)
-  edit_hwpx   양식 그대로 고치기(edit_hwpx 슬롯·치환 → fix_namespaces → finalize 줄 배치 캐시 제거)
+  edit_hwpx   양식 그대로 고치기(edit_hwpx 슬롯·치환·누름틀 채우기 → fix_namespaces → finalize 줄 배치 캐시 제거)
               → validate·줄 배치 경고·page_guard(원본과 문단·표·글자 예산 비교)
   check_hwpx  검사(validate·줄 배치, 기준 파일이 있으면 page_guard, content_guard 금지·필수 낱말·자리표시,
               골라 쓰는 문서 문체 검사 gonmun_lint). 검사 보고는 checks.py
@@ -11,7 +11,7 @@
 올린 파일과 그 고친 결과는 선택 보관소에 암호문으로만 남는다.
 
 링크 속 '만드는 법'(claims)
-  {"p": 계획(안) 입력} 또는 {"f": 로컬 폴더 기준 경로, "h": sha256} 에 고치기 목록 "e": [{"s": 슬롯, "r": 치환, "o": 예산 초과 허용}]
+  {"p": 계획(안) 입력} 또는 {"f": 로컬 폴더 기준 경로, "h": sha256} 에 고치기 목록 "e": [{"s": 슬롯(누름틀은 'field:<이름>'), "r": 치환, "o": 예산 초과 허용}]
   링크를 열면(render_download) 처음부터 다시 만들고 고치기를 차례로 다시 한다. base64로 받은 파일은
   서버에 남지 않아 다시 만들 수 없으므로 그 고친 결과는 링크 없이 hwpx_base64로만 준다.
 
@@ -43,6 +43,7 @@ import analyze_template  # noqa: E402  (tools가 scripts/를 sys.path에 넣는�
 import edit_hwpx  # noqa: E402
 import finalize_hwpx  # noqa: E402
 import fix_namespaces  # noqa: E402
+import hwpx_fields  # noqa: E402
 import hwpx_slots  # noqa: E402
 import text_extract  # noqa: E402
 
@@ -50,9 +51,12 @@ MAX_REPLACEMENT_GROWTH = 200_000      # 치환으로 늘어날 글자 수 추정
 MAX_EDIT_CHAIN = 20                   # 링크 하나에 담는 고치기 횟수
 MAX_TEXT_OUT_CHARS = 300_000          # read_hwpx가 돌려줄 글 상한
 MAX_SLOTS_OUT = 3000
+MAX_FIELDS_OUT = MAX_SLOT_VALUES         # 한 번에 채울 수 있는 수만큼 보여 준다
 HANGUL_RUN_LIMIT = 24                 # 원작 edit_hwpx 기본값: 띄어쓰기 없이 붙은 한글 글자 수 상한
 FORMATS = ("plain", "markdown", "structure")
 SECTION_NAME_RE = re.compile(r"Contents/section\d+\.xml")
+FIELDS_USAGE = ("이름 붙은 빈칸(누름틀)입니다. edit_hwpx의 fields=[{\"name\": \"이름\", \"text\": \"글\"}]로 채웁니다. "
+                "filled가 false인 칸의 안내문은 인쇄되지 않습니다.")
 BUDGET_ERROR = ("글자 예산(칸 크기)을 넘는 글이 있어 고치지 않았습니다. 더 짧은 글로 다시 부르세요. "
                 "allow_over_budget은 사용자가 길어도 된다고 할 때만 켭니다: ")
 
@@ -114,7 +118,7 @@ def _all_t_text(path: Path) -> str:
 
 
 def _check_replacement_growth(doc_text: str, replacements: dict[str, str]) -> None:
-    """치환이 문서를 불리지 못하게 한다(원작 replace_text는 같은 치환을 두 번 적용한다)."""
+    """치환이 문서를 불리지 못하게 한다(늘어날 글자 수를 두 배로 넉넉히 센다)."""
     if not replacements:
         return
     growth = 0
@@ -136,8 +140,11 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
     edit["r"] = edit_request({**edit, "r": unit_replacements(doc_text, replacements)})["r"]
     if not edit["s"] and not any(old in doc_text for old in edit["r"]):
         raise ToolError("바뀐 글이 없습니다. " + not_found_note(missing))
+    prefix = hwpx_fields.SLOT_PREFIX
+    fields = {key[len(prefix):]: text for key, text in edit["s"].items() if key.startswith(prefix)}
     try:
-        paragraphs, cells = edit_hwpx._targets_from_slots(edit["s"])
+        paragraphs, cells = edit_hwpx._targets_from_slots(
+            {key: text for key, text in edit["s"].items() if not key.startswith(prefix)})
     except SystemExit as exc:
         raise ToolError(str(exc.code))
     except (ValueError, IndexError) as exc:
@@ -145,18 +152,24 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
     _check_replacement_growth(doc_text, edit["r"])
     original_text = _call_script(text_extract.extract_plain, source, include_tables=True)
     budget = budget_replacements(original_text, edit["r"])
-    over = _call_script(edit_hwpx.preflight_text_budget, source, budget, cells, paragraphs, HANGUL_RUN_LIMIT)
+    over = _call_script(edit_hwpx.preflight_text_budget, source, budget, cells, paragraphs, HANGUL_RUN_LIMIT,
+                        fields)
     if over and not edit["o"]:
         raise ToolError(BUDGET_ERROR + "; ".join(over[:5])[:600])
     packed = output.with_name(output.stem + "-packed.hwpx")
-    text_n, cell_n, para_n = _call_script(edit_hwpx._pack_from_original, source, packed, edit["r"], cells, paragraphs)
-    if not (text_n or cell_n or para_n):
-        raise ToolError("바뀐 글이 없습니다. " + not_found_note(missing))
+    skipped: dict[str, list[str]] = {}
+    text_n, cell_n, para_n, field_n = _call_script(
+        edit_hwpx._pack_from_original, source, packed, edit["r"], cells, paragraphs, fields, skipped)
+    partial = [f"더 긴 숫자의 일부라 바꾸지 않음: {', '.join(map(repr, found))} 속 {old[:40]!r}. "
+               "이 숫자도 바꾸려면 숫자 전체를 옛 글로 넣으세요" for old, found in list(skipped.items())[:10]]
+    if not (text_n or cell_n or para_n or field_n):
+        raise ToolError("바뀐 글이 없습니다. " + (". ".join(partial) if partial and not missing else
+                                            ". ".join([*partial, not_found_note(missing)])))
     _call_script(fix_namespaces.fix_hwpx_namespaces, packed)
     removed = _call_script(finalize_hwpx.strip_linesegarray, packed, output)
     info = {"text_replacements": text_n, "cells_updated": cell_n, "paragraphs_updated": para_n,
-            "linesegarray_removed": removed, "not_found": missing,
-            "warnings": unit_warnings(original_text, _call_script(
+            "fields_filled": field_n, "linesegarray_removed": removed, "not_found": missing,
+            "warnings": partial + unit_warnings(original_text, _call_script(
                 text_extract.extract_plain, output, include_tables=True))}
     return info, over
 
@@ -233,12 +246,19 @@ def tool_read_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> d
             text = _call_script(text_extract.extract_plain, src.path, include_tables=bool(args.get("include_tables", True)))
         else:
             text = _call_script(_structure, src.path)
+        fields = _call_script(_fields, src.path)
     result: dict[str, Any] = {"format": fmt, "filename": src.filename, "text": text[:MAX_TEXT_OUT_CHARS]}
     if src.claims is not None and "fid" in src.claims:
         result["file_id"] = src.claims["fid"]
+    if fields:
+        result["fields"], result["fields_usage"] = fields, FIELDS_USAGE
     if len(text) > MAX_TEXT_OUT_CHARS:
         result["truncated"] = f"글이 길어 앞 {MAX_TEXT_OUT_CHARS:,}자만 줍니다(전체 {len(text):,}자)."
     return result
+
+
+def _fields(path: Path) -> list[dict[str, Any]]:
+    return hwpx_fields.describe_fields(hwpx_slots._parse_section(path), MAX_FIELDS_OUT)
 
 
 def _structure(path: Path) -> str:
@@ -262,6 +282,7 @@ def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> 
         src = load_source(wd, args, "hwpx")
         profile = _call_script(hwpx_slots.collect_slots, src.path, 80,
                                include_empty_cells=bool(args.get("include_empty_cells", True)))
+        fields = _call_script(_fields, src.path)
     slots = profile["slots"]
     result: dict[str, Any] = {
         "usage": "edit_hwpx의 slot_values에 {\"p:12\": \"본문\", \"cell:0:2:1\": \"값\"} 모양으로 넣는다. "
@@ -271,13 +292,15 @@ def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> 
         "blocked_slots": profile["blocked_slots"][:MAX_SLOTS_OUT],
         "warnings": profile["warnings"],
     }
+    if fields:
+        result["fields"], result["fields_usage"] = fields, FIELDS_USAGE
     if len(slots) > MAX_SLOTS_OUT:
         result["truncated"] = f"자리가 많아 앞 {MAX_SLOTS_OUT}개만 줍니다(전체 {len(slots)}개)."
     return result
 
 
 def tool_edit_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> dict[str, Any]:
-    edit = edit_request({"s": args.get("slot_values"), "r": args.get("replacements"),
+    edit = edit_request({"s": args.get("slot_values"), "r": args.get("replacements"), "fields": args.get("fields"),
                          "changes": args.get("changes"), "slot_changes": args.get("slot_changes"),
                          "o": args.get("allow_over_budget", False)})
     base = (ctx or {}).get("base_url")

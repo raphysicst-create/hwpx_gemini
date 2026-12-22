@@ -26,6 +26,8 @@
 | `check_hwpx` · `reference_base64` | `check_hwpx` · `reference_base64` (또는 `reference_link` · `reference_path`) | page_guard 비교 |
 | `check_hwpx` · `gonmun_lint` | `check_hwpx` · `gonmun_lint` | 원작 문서 문체 검사. 골라 쓰는 항목(기본 거짓) |
 
+첫 판에 없던 칸: `edit_hwpx` · `fields`(누름틀 채우기)와 `read_hwpx`·`slots_hwpx` 결과의 `fields`(누름틀 목록). 시험 `tests/test_fields.py`.
+
 빠진 칸: 1개(`create_hwpx` · `template`, 이유 위).
 
 결과 칸: 첫 판은 늘 `hwpx_base64`로 돌려줬다. 이 저장소는 `download_url`(링크)을 주고, base64로 받은 파일을 고친 결과처럼
@@ -40,7 +42,7 @@
 | `analyze_template.py --extract-header/--extract-section`(XML 파일로 꺼내기) | 빠짐 | 서버는 파일을 남기지 않는다. 사람이 XML을 손으로 고치는 길이라 MCP 도구의 일이 아니다(아래 `office/`와 같은 이유) |
 | `hwpx_slots.py` 자리 뽑기 | `slots_hwpx` | |
 | `edit_hwpx.py --slot/--slot-json/--paragraph/--cell` | `edit_hwpx` · `slot_values` | 문단·칸 지정은 자리 키로 한다(`p:<번호>` = `--paragraph`, `cell:…` = `--cell`) |
-| `edit_hwpx.py --replace` | `edit_hwpx` · `replacements` | |
+| `edit_hwpx.py --replace` | `edit_hwpx` · `replacements` · `changes` | 원작은 차례로 두 번 바꿨다. 이 저장소는 한 번만 훑고, 숫자의 일부('25명' 속 '5명')는 바꾸지 않으며, 모든 구역을 고친다(시험 `tests/test_edit_engine.py`) |
 | `edit_hwpx.py --allow-over-budget` | `edit_hwpx` · `allow_over_budget` | |
 | `edit_hwpx.py --max-hangul-run`(붙여 쓴 한글 상한) | 고정값 24(원작 기본값) | 칸을 두지 않았다: 바꿀 일이 드물고, 칸이 늘면 AI가 잘못 채울 곳이 는다 |
 | `fix_namespaces.py` | `compose_hwpx`·`edit_hwpx` 안에서 늘 | |

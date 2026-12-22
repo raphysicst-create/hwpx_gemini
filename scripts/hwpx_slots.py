@@ -20,9 +20,28 @@ NS = {
 }
 
 
+SECTION_RE = re.compile(r"Contents/section(\d+)\.xml")
+
+
+def section_names(archive: zipfile.ZipFile) -> list[str]:
+    """본문 구역 파일 이름(번호 차례)."""
+    found = [(int(m[1]), name) for name in archive.namelist() if (m := SECTION_RE.fullmatch(name))]
+    return [name for _, name in sorted(found)]
+
+
+def join_sections(roots: list[etree._Element]) -> etree._Element:
+    """구역이 여럿이면 한 뿌리 아래로 모은다. 문단·표 번호는 구역을 이어서 세므로 첫 구역의 번호는 그대로다."""
+    if len(roots) == 1:
+        return roots[0]
+    joined = etree.Element("sections")
+    joined.extend(roots)
+    return joined
+
+
 def _parse_section(path: Path) -> etree._Element:
+    """모든 구역의 본문."""
     with zipfile.ZipFile(path, "r") as zf:
-        return etree.parse(BytesIO(zf.read("Contents/section0.xml"))).getroot()
+        return join_sections([etree.parse(BytesIO(zf.read(name))).getroot() for name in section_names(zf)])
 
 
 def _node_text(node: etree._Element) -> str:
@@ -136,7 +155,7 @@ def _cell_slots(
             reason = cell_edit_block_reason(cell)
             if reason or occurrence:
                 blocked.append({"key": key, "reason": reason or "중복 좌표 셀은 전체 치환할 수 없음",
-                                "next_action": "바깥 제목의 실제 p: 슬롯 또는 내부 셀을 선택하세요"})
+                                "next_action": "바깥 제목의 실제 p: 슬롯 또는 내부 셀을 선택하세요(누름틀은 fields로 채움)"})
                 continue
             slots.append(
                 {
@@ -172,15 +191,14 @@ def collect_slots(
         for slot in paragraph_slots + cell_slots:
             slot.pop("text", None)
     with zipfile.ZipFile(path) as archive:
-        sections = [name for name in archive.namelist()
-                    if name.startswith("Contents/section") and name.endswith(".xml")]
+        sections = section_names(archive)
 
     return {
         "source": str(path),
         "version": 1,
         "slots": paragraph_slots + cell_slots,
         "blocked_slots": blocked,
-        "edit_scope": {"section": "Contents/section0.xml", "section_count": len(sections)},
-        "warnings": (["여러 섹션 중 section0만 편집합니다. 다른 섹션은 보존되며 별도 확인이 필요합니다."]
+        "edit_scope": {"sections": sections},
+        "warnings": ([f"구역이 {len(sections)}개인 문서입니다. 자리 번호는 구역을 이어서 셉니다."]
                      if len(sections) > 1 else []),
     }

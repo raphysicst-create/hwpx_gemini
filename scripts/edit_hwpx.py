@@ -3,28 +3,32 @@
 
 This script is intended for reference-form workflows: keep the original HWPX
 archive, header.xml, content.hpf, BinData, table geometry, and style references
-intact, then change only requested text nodes in Contents/section0.xml.
+intact, then change only requested text nodes in the body sections (Contents/section*.xml).
 """
 
 from __future__ import annotations
 
-from hwpx_slots import owned_cells, cell_edit_block_reason, _normalized_len as _space_free_len
+from hwpx_slots import (
+    _normalized_len as _space_free_len, _parse_section, cell_edit_block_reason, join_sections, owned_cells, section_names,
+)
 
 import binascii
 import bisect
+import heapq
 import re
 import struct
 import zlib
 from dataclasses import dataclass
 from io import BytesIO
-from itertools import islice
+from itertools import accumulate, islice
 from pathlib import Path
 from typing import Iterable
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from lxml import etree
 
-from page_guard import collect_text_budget_profile
+from hwpx_fields import cell_budget_errors, collect_fields, fill_field, resolve_fields, settle, snapshot
+from page_guard import _parse_header, collect_text_budget_profile
 
 NS = {
     "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
@@ -441,16 +445,6 @@ def _direct_run_text_of(paragraph: etree._Element) -> str:
     )
 
 
-def _ancestor_paragraph(el: etree._Element) -> etree._Element | None:
-    current: etree._Element | None = el
-    while current is not None:
-        qname = etree.QName(current)
-        if qname.namespace == NS["hp"] and qname.localname == "p":
-            return current
-        current = current.getparent()
-    return None
-
-
 def _remove_linesegarrays(scope: etree._Element) -> int:
     removed = 0
     for node in list(scope.xpath(".//hp:linesegarray", namespaces=NS)):
@@ -557,11 +551,7 @@ def _best_text_node_for_plain_rewrite(
     return min(candidates, key=sort_key)
 
 
-def _put_text_preserving_first_run(
-    scope: etree._Element,
-    text: str,
-    char_styles: dict[str, CharStyle] | None = None,
-) -> bool:
+def _put_text_preserving_first_run(scope: etree._Element, text: str) -> bool:
     """Put text into the first hp:t in scope and clear the rest.
 
     This preserves paragraph/run/cell/table elements and the first run's
@@ -571,8 +561,6 @@ def _put_text_preserving_first_run(
 
     if scope.tag == f"{{{NS['hp']}}}tc" and cell_edit_block_reason(scope):
         raise SystemExit("복합 셀 전체 치환 금지: 내부 실제 문단/셀 슬롯을 선택하세요")
-    if scope.tag == f"{{{NS['hp']}}}p" and not _is_plain_editable_paragraph(scope):
-        raise SystemExit("컨테이너 문단 전체 치환 금지: 내부 실제 문단을 선택하세요")
     nodes = _text_nodes(scope)
     if not nodes:
         runs = scope.xpath(".//hp:run", namespaces=NS)
@@ -586,10 +574,7 @@ def _put_text_preserving_first_run(
         _remove_linesegarrays(scope)
         return True
 
-    if char_styles:
-        target = _best_text_node_for_plain_rewrite(scope, char_styles) or nodes[0]
-    else:
-        target = next((n for n in nodes if _node_text(n)), nodes[0])
+    target = next((n for n in nodes if _node_text(n)), nodes[0])
     target.text = text
     for child in target:
         child.tail = ""
@@ -845,42 +830,56 @@ def patch_text_nodes(nodes: list[etree._Element], new_text: str) -> bool:
         return False
     if old == new_text:
         return True
-    starts, ends, at = [], [], 0
-    for value in values:
-        starts.append(at)
-        at += len(value)
-        ends.append(at)
-    edits: dict[int, list[tuple[int, int, str]]] = {}
     ops = bounded_opcodes(old, new_text)
     # 4차 보안 검수(2026-12-07, R5): 바뀜이 조각 경계를 걸치면 예전에는 False를 돌려, 부른 쪽이 문단 전체를 한 모양으로
     # 다시 썼다(멀리 있는 굵은 글까지 풀렸다). 글의 반 이상이 그대로인 고침이면 경계에서 나눠 각 조각에 둔다: 지우기는
     # 그대로 나누고, 바꾸기는 조각마다 옛 글자 수만큼 새 글을 앞에서부터 주고 남은 새 글은 마지막 조각에 둔다.
     # 거의 다 바꾼 글은 예전처럼 False: 새 글을 옛 run 길이대로 나누면 굵기가 아무 글자에나 붙는다.
-    split_ok = 2 * sum(i2 - i1 for tag, i1, i2, _, _ in ops if tag == "equal") >= len(old)
-    for tag, i1, i2, j1, j2 in ops:
-        if tag == "equal":
-            continue
+    split_ok = _mostly_equal(ops, len(old))
+    return _apply_changes(pieces, values, [(i1, i2, new_text[j1:j2]) for tag, i1, i2, j1, j2 in ops if tag != "equal"],
+                          split_ok)
+
+
+def _mostly_equal(ops: list[tuple[str, int, int, int, int]], old_len: int) -> bool:
+    return 2 * sum(i2 - i1 for tag, i1, i2, _, _ in ops if tag == "equal") >= old_len
+
+
+def _piece_ends(values: list[str]) -> list[int]:
+    return list(accumulate(map(len, values)))
+
+
+def _apply_changes(
+    pieces: list[tuple[etree._Element, str]],
+    values: list[str],
+    changes: list[tuple[int, int, str]],
+    split_ok: bool = True,
+) -> bool:
+    """이은 글의 [i1:i2)를 새 글로 바꾸는 고침들을 그 글이 든 조각 안에 놓는다. 조각을 걸치는 고침은 split_ok일 때만 나눈다."""
+    ends = _piece_ends(values)
+    starts = [0, *ends[:-1]]
+    edits: dict[int, list[tuple[int, int, str]]] = {}
+    for i1, i2, rep in changes:
         # 이 바뀜을 품는 조각(시작 <= i1, i2 <= 끝)들은 이어진 한 묶음이다(조각은 차례로 붙어 있다). 묶음의 처음과 끝을
         # 반씩 나눠 찾는다: 조각을 하나하나 보면 바뀜 수백 개 × run 수십만 개짜리 문단이 몇십 초를 썼다(3차 검수 뒤).
         fits = range(bisect.bisect_left(ends, i2), bisect.bisect_right(starts, i1))
         if fits:
             # pure insert: prefer the piece that ends here (keeps the left text's look), then an empty piece here
             k = fits[0] if i1 < i2 else min(fits, key=lambda k: (starts[k] == i1 and len(values[k]) > 0, not values[k]))
-            edits.setdefault(k, []).append((i1 - starts[k], i2 - starts[k], new_text[j1:j2]))
+            edits.setdefault(k, []).append((i1 - starts[k], i2 - starts[k], rep))
             continue
         if not split_ok:
             return False
         # 경계를 걸친 바뀜(i1 < i2: 넣기만 하는 바뀜은 늘 한 조각에 든다): i1을 품는 조각부터 i2 앞에서 시작하는 조각까지
         covered = [k for k in range(bisect.bisect_right(ends, i1), bisect.bisect_left(starts, i2)) if starts[k] < ends[k]]
-        rep, at = new_text[j1:j2], 0
+        at = 0
         for n_k, k in enumerate(covered):
             lo, hi = max(starts[k], i1), min(ends[k], i2)
             give = rep[at:] if n_k == len(covered) - 1 else rep[at:at + hi - lo]
             at += len(give)
             edits.setdefault(k, []).append((lo - starts[k], hi - starts[k], give))
-    for k, changes in edits.items():
+    for k, inside in edits.items():
         value, parts, at = values[k], [], 0
-        for a, b, rep in sorted(changes):           # 바뀜은 겹치지 않는다: 앞에서부터 한 번에 이어 붙인다
+        for a, b, rep in sorted(inside):           # 바뀜은 겹치지 않는다: 앞에서부터 한 번에 이어 붙인다
             parts += [value[at:a], rep]
             at = b
         parts.append(value[at:])
@@ -958,65 +957,135 @@ def set_paragraphs(
 
 
 MAX_REPLACE_GROWTH = 400_000
+MAX_REPLACE_STEPS = 1_000_000                 # 문서 하나에서 옛 글이 나온 자리를 보는 횟수
+MAX_SKIPPED_SAMPLES = 3
+
+
+def _digits(text: str, start: int, end: int) -> bool:
+    return 0 <= start and end <= len(text) and text[start:end].isdecimal()
+
+
+def _cuts_number(text: str, start: int, end: int) -> bool:
+    """text[start:end]가 더 긴 숫자의 한 토막인가: '25명' 속 '5명', '1,150,000' 속 '150,000'."""
+    if _digits(text, start, start + 1):
+        if _digits(text, start - 1, start):
+            return True
+        if (text[max(start - 1, 0):start] == "," and _digits(text, start - 2, start - 1)
+                and _digits(text, start, start + 3) and not _digits(text, start + 3, start + 4)):
+            return True
+    if _digits(text, end - 1, end):
+        if _digits(text, end, end + 1):
+            return True
+        if (text[end:end + 1] == "," and _digits(text, end + 1, end + 4)
+                and not _digits(text, end + 4, end + 5)):
+            return True
+    return False
+
+
+def _whole_number_sample(text: str, start: int, end: int) -> str:
+    """알릴 때 보일 글: 토막이 난 숫자 전체와 옛 글."""
+    left, right = start, end
+    while left > max(start - 20, 0) and (text[left - 1].isdecimal() or text[left - 1] == ","):
+        left -= 1
+    while right < min(end + 20, len(text)) and (text[right].isdecimal() or text[right] == ","):
+        right += 1
+    return text[left:right].strip(",")
+
+
+def _find_hits(
+    text: str,
+    replacements: dict[str, str],
+    steps: list[int],
+    skipped: dict[str, list[str]],
+) -> list[tuple[int, int, str]]:
+    """옛 글이 나온 자리들(앞에서부터, 같은 자리면 긴 옛 글 먼저, 겹치지 않게). 숫자의 토막은 빼고 skipped에 적는다."""
+    heap = [(at, -len(old), old) for old in replacements if (at := text.find(old)) >= 0]
+    heapq.heapify(heap)
+    hits: list[tuple[int, int, str]] = []
+    done = 0
+    while heap:
+        steps[0] -= 1
+        if steps[0] < 0:
+            raise SystemExit("바꿀 글이 나온 자리가 너무 많습니다. 더 긴 옛 글로 나눠 고치세요")
+        start, size, old = heap[0]
+        end = start - size
+        if start < done:
+            again = done
+        elif _cuts_number(text, start, end):
+            samples = skipped.setdefault(old, [])
+            sample = _whole_number_sample(text, start, end)
+            if len(samples) < MAX_SKIPPED_SAMPLES and sample not in samples:
+                samples.append(sample)
+            again = start + 1
+        else:
+            hits.append((start, end, old))
+            again = done = end
+        at = text.find(old, again)
+        if at < 0:
+            heapq.heappop(heap)
+        else:
+            heapq.heapreplace(heap, (at, size, old))
+    return hits
+
+
+def _text_pieces(node: etree._Element) -> Iterable[tuple[etree._Element, str]]:
+    """hp:t 안의 글 조각(요소와 text·tail)을 글 순서대로. 주석 안의 글은 뺀다."""
+    yield node, "text"
+    for child in node:
+        if isinstance(child.tag, str):
+            yield from _text_pieces(child)
+        yield child, "tail"
+
+
+def _hit_changes(ends: list[int], start: int, end: int, old: str, new: str) -> list[tuple[int, int, str]]:
+    """찾은 자리 하나를 고침 목록으로. 글자 모양이 다른 조각에 걸쳤으면 달라진 글자만 바꾼다('3월 25일'→'4월 25일'은 3만).
+    거의 다 다른 글이면 옛 글이 가장 많이 든 조각에 새 글을 통째로 둔다('◦'과 '대상:'이 나뉜 '◦대상:'이면 '대상:' 쪽)."""
+    first = bisect.bisect_right(ends, start)
+    if end <= ends[first]:
+        return [(start, end, new)]
+    ops = bounded_opcodes(old, new)
+    if _mostly_equal(ops, len(old)):
+        return [(start + i1, start + i2, new[j1:j2]) for tag, i1, i2, j1, j2 in ops if tag != "equal"]
+    cuts = [start, *ends[first:bisect.bisect_left(ends, end)], end]
+    low, high = max(zip(cuts, cuts[1:]), key=lambda part: part[1] - part[0])
+    return [change for change in ((start, low, ""), (low, high, new), (high, end, "")) if change[0] < change[1]]
 
 
 def replace_text(
     root: etree._Element,
     replacements: dict[str, str],
-    char_styles: dict[str, CharStyle],
     max_growth: int = MAX_REPLACE_GROWTH,
+    skipped: dict[str, list[str]] | None = None,
 ) -> int:
-    """Replace text while keeping existing paragraph and run structure.
+    """문단마다 옛 글을 새 글로 한 번에 바꾼다. 바뀐 문단 수를 돌려준다.
 
-    2026. 12. 7. 보안 검수: 치환은 차례로 적용되어 앞 치환이 만든 글을 뒤 치환이 또 바꾼다
-    ('AB'→'CD'×1만, 'CD'→2만 자면 2억 자). 바꾸기 전에 실제 글에서 늘어날 글자 수를 세어
-    모두 합이 max_growth를 넘으면 글을 만들지 않고 멈춘다.
+    한 번만 훑으므로 앞 치환이 만든 글을 뒤 치환이 다시 바꾸지 않는다(3월→4월, 4월→5월을 함께 넣어도 된다).
+    글자 모양이 다른 run에 걸친 글도 바뀐 글자만 그 자리에서 고친다. 문단 안의 표·글상자는 그 안의 문단으로 따로 고친다.
+    숫자의 토막('25명' 속 '5명')은 바꾸지 않고 skipped에 {옛 글: [본 숫자]}로 적는다.
     """
 
     changed = 0
-    left = [max_growth]
-
-    def grown(text: str, old: str, new: str) -> str:
-        extra = text.count(old) * (len(new) - len(old))
-        if extra > 0:
-            left[0] -= extra
-            if left[0] < 0:
-                raise SystemExit("치환 결과가 너무 커집니다. 앞 치환이 만든 글을 뒤 치환이 다시 바꾸지 않게 나눠 주세요")
-        return text.replace(old, new)
-
-    # Fast path: replace inside individual hp:t nodes. This keeps mixed styling
-    # intact when the target text is not split across runs.
-    remaining = dict(replacements)
-    for t in root.xpath(".//hp:t", namespaces=NS):
-        if t.text is None:
+    left = max_growth
+    steps = [MAX_REPLACE_STEPS]
+    if skipped is None:
+        skipped = {}
+    if not replacements:
+        return 0
+    for paragraph in root.xpath(".//hp:p", namespaces=NS):
+        pieces = [piece for node in _direct_text_nodes(paragraph) for piece in _text_pieces(node)]
+        values = [getattr(element, attr) or "" for element, attr in pieces]
+        hits = _find_hits("".join(values), replacements, steps, skipped)
+        if not hits:
             continue
-        new_text = t.text
-        for old, new in replacements.items():
-            if old in new_text:
-                new_text = grown(new_text, old, new)
-        if new_text != t.text:
-            t.text = new_text
-            paragraph = _ancestor_paragraph(t)
-            if paragraph is not None:
-                _remove_linesegarrays(paragraph)
-            changed += 1
-
-    # Slow path: if a placeholder is split across runs inside a paragraph, edit
-    # the paragraph-level text and clear extra text nodes. Structural elements
-    # are still preserved.
-    for old, new in remaining.items():
-        for p in root.xpath(".//hp:p", namespaces=NS):
-            if not _is_plain_editable_paragraph(p):
-                if old in _direct_run_text_of(p):
-                    raise SystemExit("컨테이너 문단의 분할 문구는 안전하게 치환할 수 없습니다. 실제 텍스트 문단/원문 사본을 확인하세요")
-                continue
-            text = _direct_run_text_of(p)
-            if old not in text:
-                continue
-            replaced = grown(text, old, new)
-            if replaced != text and _put_text_preserving_first_run(p, replaced, char_styles):
-                changed += 1
-
+        left -= sum(max(len(replacements[old]) - len(old), 0) for _, _, old in hits)
+        if left < 0:
+            raise SystemExit("치환 결과가 너무 커집니다. 바꿀 글을 나눠 주세요")
+        ends = _piece_ends(values)
+        _apply_changes(pieces, values, [change for start, end, old in hits
+                                        for change in _hit_changes(ends, start, end, old, replacements[old])])
+        for cache in paragraph.findall("hp:linesegarray", NS):
+            paragraph.remove(cache)
+        changed += 1
     return changed
 
 
@@ -1088,10 +1157,8 @@ def _budget_cells_by_coord(input_path: Path) -> dict[tuple[int, int, int, int], 
 
 
 def _paragraph_budgets_by_index(input_path: Path) -> dict[int, int]:
-    with ZipFile(input_path, "r") as zf:
-        section_tree = _parse_xml(zf.read(SECTION_PATH))
     budgets: dict[int, int] = {}
-    for idx, paragraph in enumerate(section_tree.getroot().xpath(".//hp:p", namespaces=NS)):
+    for idx, paragraph in enumerate(_parse_section(input_path).xpath(".//hp:p", namespaces=NS)):
         budgets[idx] = _normalized_len(_direct_run_text_of(paragraph))
     return budgets
 
@@ -1102,6 +1169,7 @@ def preflight_text_budget(
     cells: Iterable[CellTarget],
     paragraphs: Iterable[ParagraphTarget],
     max_hangul_run: int,
+    fields: dict[str, str] | None = None,
 ) -> list[str]:
     """예산·품질 검사. 품질 오류는 멈추고, 칸 너비를 넘는 글은 목록으로 돌려준다(막지 않는다)."""
     errors: list[str] = []
@@ -1117,8 +1185,12 @@ def preflight_text_budget(
             )
 
     cell_budgets = _budget_cells_by_coord(input_path)
-    with ZipFile(input_path, "r") as archive:
-        section_root = _parse_xml(archive.read(SECTION_PATH)).getroot()
+    section_root = _parse_section(input_path)
+    if fields:
+        for name, text in fields.items():
+            errors.extend(_quality_errors(f"누름틀 {name[:40]!r}", text, max_hangul_run))
+        budget_errors.extend(cell_budget_errors(resolve_fields(collect_fields(section_root), fields),
+                                                _parse_header(input_path)))
     for cell in cells:
         if cell_edit_block_reason(_find_cell(section_root, cell)):
             errors.append(f"복합 셀 전체 치환 금지: table={cell.table_index}, row={cell.row}, col={cell.col}")
@@ -1146,11 +1218,7 @@ def preflight_text_budget(
             )
 
     paragraph_budgets = _paragraph_budgets_by_index(input_path)
-    all_paragraphs: list[etree._Element] = []
-    if paragraphs:
-        with ZipFile(input_path, "r") as zf:
-            section_tree = _parse_xml(zf.read(SECTION_PATH))
-        all_paragraphs = section_tree.getroot().xpath(".//hp:p", namespaces=NS)
+    all_paragraphs = section_root.xpath(".//hp:p", namespaces=NS) if paragraphs else []
     for paragraph in paragraphs:
         # 제 글(바로 아래 run의 hp:t)이 있으면 고칠 수 있다. 글상자·표를 품은 문단은 제 글만 고친다.
         if paragraph.index >= len(all_paragraphs) or not _direct_text_nodes(all_paragraphs[paragraph.index]):
@@ -1202,7 +1270,9 @@ def _pack_from_original(
     replacements: dict[str, str],
     cells: list[CellTarget],
     paragraphs: list[ParagraphTarget],
-) -> tuple[int, int, int]:
+    fields: dict[str, str] | None = None,
+    skipped: dict[str, list[str]] | None = None,
+) -> tuple[int, int, int, int]:
     if (input_path.resolve() == output_path.resolve()
             or (output_path.exists() and input_path.samefile(output_path))):
         raise SystemExit("원본을 덮어쓰지 않습니다. 별도 출력 사본 경로를 선택하세요")
@@ -1214,21 +1284,27 @@ def _pack_from_original(
     with source as src:
         _validate_input(src)
         names = src.namelist()
-        source_section = src.read(SECTION_PATH)
         header_bytes = src.read("Contents/header.xml") if "Contents/header.xml" in names else None
         char_styles = _parse_char_styles(header_bytes)
-        section_tree = _parse_xml(source_section)
-        section_root = section_tree.getroot()
+        sources = {name: src.read(name) for name in section_names(src)}
+        sections = {name: _parse_xml(data).getroot() for name, data in sources.items()}
+        root = join_sections(list(sections.values()))
 
-        text_changes = replace_text(section_root, replacements, char_styles)
-        cell_changes = set_cells(section_root, cells)
-        paragraph_changes = set_paragraphs(section_root, paragraphs, char_styles)
-        section_bytes = _serialize_xml_like_source(section_tree, source_section)
+        # 누름틀은 고치기 전에 짝지어 둔다: 치환·자리 고치기로 안내문이 바뀐 누름틀도 채운 것으로 표시한다.
+        all_fields = collect_fields(root)
+        before = snapshot(all_fields)
+        targets = resolve_fields(all_fields, fields or {})
+        text_changes = replace_text(root, replacements, skipped=skipped)
+        cell_changes = set_cells(root, cells)
+        paragraph_changes = set_paragraphs(root, paragraphs, char_styles)
+        filled = [item for item, text in targets if fill_field(item, text)]
+        settle(before, filled)
 
         write_raw_preserving_zip(
             input_path,
             output_path,
-            {SECTION_PATH: section_bytes},
+            {name: _serialize_xml_like_source(etree.ElementTree(section), sources[name])
+             for name, section in sections.items()},
         )
 
-    return text_changes, cell_changes, paragraph_changes
+    return text_changes, cell_changes, paragraph_changes, len(filled)
