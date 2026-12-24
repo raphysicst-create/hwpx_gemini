@@ -324,7 +324,7 @@ for label, root in (("colons", body([":" * 1000] * 1500)), ("labels", body(["가
                     ("overlapping cells", tables(300, 2, 2, 100))):
     started, refused = time.process_time(), False
     try:
-        hwpx_labels.check_size(root)
+        hwpx_labels.check_size(root, None)
     except hwpx_labels.ScanLimit:
         refused = True
     spent = time.process_time() - started

@@ -31,6 +31,7 @@ HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
 SLOT_PREFIX = "field:"                 # 고치기 목록("s")에서 누름틀을 가리키는 키의 머리
 MAX_LABEL_CHARS = 150
 MAX_NAMES_IN_ERROR = 40
+MAX_FIELD_GROWTH = 200_000              # 누름틀을 채워 늘어날 글자 수 상한(글 바꾸기 changes의 상한과 같다)
 DIRECTION_RE = re.compile(r"Direction:wstring:(\d{1,6}):")
 
 
@@ -146,6 +147,9 @@ def resolve_fields(fields: list[Field], values: dict[str, str]) -> list[tuple[Fi
             chosen[id(item)] = (item, text)
     if missing:
         raise SystemExit(_missing_names(missing, [item.key for item in fields]))
+    growth = sum(max(len(text) - len(item.text), 0) for item, text in chosen.values())      # 이름이 같으면 글이 모두에 복사된다
+    if growth > MAX_FIELD_GROWTH:
+        raise SystemExit(f"누름틀 {len(chosen)}개를 채우면 글이 너무 커집니다(약 {growth}자 늘어남 > {MAX_FIELD_GROWTH}). 더 짧은 글을 넣으세요")
     return list(chosen.values())
 
 

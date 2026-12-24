@@ -188,7 +188,7 @@ def _name_slots(source: Path, edit: dict[str, Any]) -> dict[str, str]:
     if not wanted and not any(key.startswith(hwpx_labels.BLANK_PREFIX) for key in edit["s"]):
         return {}
     root = _call_script(hwpx_slots._parse_section, source)
-    _call_script(hwpx_labels.check_size, root)
+    _call_script(hwpx_labels.check_size, root, _call_script(page_guard._parse_header, source))
     if not wanted:
         return {}
     fields, slots = _call_script(hwpx_fields.split_names, root, wanted)
@@ -307,13 +307,13 @@ def tool_read_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> d
 def _fields(path: Path) -> dict[str, Any]:
     """채울 빈칸이 있으면 {"fields": 누름틀 다음 이름표 빈칸, "fields_usage": 쓰는 법}. 문서가 너무 커서
     이름을 찾지 않았으면 {"fields_not_listed": 이유}."""
-    root = hwpx_slots._parse_section(path)
+    root, header = hwpx_slots._parse_section(path), page_guard._parse_header(path)
     try:
-        hwpx_labels.check_size(root)
+        hwpx_labels.check_size(root, header)
     except hwpx_labels.ScanLimit as exc:
         return {"fields_not_listed": str(exc.code)}
     found = hwpx_fields.describe_fields(root, MAX_FIELDS_OUT)
-    blanks, more = hwpx_fields.describe_blanks(root, page_guard._parse_header(path), MAX_BLANKS_OUT)
+    blanks, more = hwpx_fields.describe_blanks(root, header, MAX_BLANKS_OUT)
     if not (found or blanks):
         return {}
     note = f" 빈칸 {more}개는 목록에서 줄였습니다. '성명#40'처럼 같은 방식의 이름으로 채울 수 있습니다." if more else ""

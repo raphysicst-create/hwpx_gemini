@@ -174,6 +174,32 @@ def check_many_names(port: int) -> None:
             check(f"many names: {target} is refused", "찾을 수 없습니다" in str(exc) or "범위 초과" in str(exc), str(exc))
 
 
+def check_same_name_growth(port: int) -> None:
+    """이름이 같은 누름틀이 많으면 글 하나가 모두에 복사된다. 늘어날 양이 상한을 넘으면 고치지 않는다."""
+    def add(root: etree._Element) -> None:
+        run = paragraph(root, "가가가").find(HP + "run")
+        for n in range(100):
+            for part in make_field(n + 1, "제목"):
+                run.append(part)
+
+    data = {"hwpx_base64": b64(rebuild(make(port, [], [{"type": "text", "text": "가가가"}]), add)), "return_base64": True}
+    err, res = call(port, "edit_hwpx", {**data, "fields": {"제목": "가나다라 " * 500}})
+    check("same name: too much text is refused", err and "너무 커집니다" in str(res), str(res)[:300])
+    err, res = call(port, "edit_hwpx", {**data, "fields": {"제목": "알림"}})
+    check("same name: short text fills them all", not err and res["edit"]["fields_filled"] == 100, str(res)[:300])
+
+
+def check_big_header() -> None:
+    header = etree.Element("head")
+    for _ in range(hwpx_labels.MAX_NODES):
+        etree.SubElement(header, "charPr")
+    try:
+        hwpx_labels.check_size(etree.Element("root"), header)
+        check("limit: a huge header is counted", False)
+    except hwpx_labels.ScanLimit:
+        check("limit: a huge header is counted", True)
+
+
 def check_speed() -> None:
     """칸 수·글 조각 수가 늘어도 시간이 제곱으로 늘지 않는다."""
     def row(cells: int) -> etree._Element:
@@ -206,6 +232,8 @@ def main() -> None:
     check_random_tables()
     check_limits(port)
     check_many_names(port)
+    check_same_name_growth(port)
+    check_big_header()
     check_speed()
     check_error_words()
     finish()

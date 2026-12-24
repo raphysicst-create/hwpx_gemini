@@ -31,7 +31,7 @@ MAX_GRID = 15_000               # 문서의 표 칸 수(합친 칸은 넓이로,
 MAX_LINE_WORK = 6_000_000       # 문서의 줄을 훑는 일의 상한. 아래 값과 줄마다 (글자 수 x 쌍점·밑줄·괄호 수)를 더한다
 LINE_BASE = 200                 # 문단 하나(겹친 문단은 겹친 수만큼), 누름틀 하나
 PIECE_BASE = 40                 # 글 조각(run, t) 하나
-MAX_NODES = 300_000             # 문서의 XML 요소 수 상한
+MAX_NODES = 300_000             # 문서의 XML 요소 수 상한(본문 + header.xml)
 MAX_TEXT = 1_000_000            # 문서의 글자 수 상한
 
 GAP = r"[ \t\u00a0\u3000_]"
@@ -82,9 +82,10 @@ def lines_too_big(root: etree._Element) -> bool:
     return work > MAX_LINE_WORK
 
 
-def check_size(root: etree._Element) -> None:
+def check_size(root: etree._Element, header: etree._Element | None) -> None:
     """빈칸 이름을 쓰는 도구가 맨 먼저 부른다. 상한보다 큰 문서는 일부만 찾지 않고 멈춘다."""
-    if sum(1 for _ in root.iter()) > MAX_NODES or sum(map(len, root.itertext())) > MAX_TEXT \
+    nodes = sum(1 for part in (root, header) if part is not None for _ in part.iter())
+    if nodes > MAX_NODES or sum(map(len, root.itertext())) > MAX_TEXT \
             or grid_too_big(root) or lines_too_big(root):
         raise ScanLimit("표 칸이나 줄이 너무 많은 문서라 빈칸의 이름을 찾지 못했습니다. "
                         "slots_hwpx의 자리(slots)를 보고 slot_changes로 채우세요")
