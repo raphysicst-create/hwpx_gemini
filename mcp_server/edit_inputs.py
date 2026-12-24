@@ -12,6 +12,7 @@ from mcp_server.tools import ToolError
 
 from hwpx_labels import BLANK_PREFIX
 from hwpx_fields import SLOT_PREFIX  # noqa: E402  (tools가 scripts/를 sys.path에 넣는다)
+from name_clock import check_time  # noqa: E402
 
 MAX_SLOT_VALUES = 500
 MAX_TEXT_VALUE_CHARS = 5000
@@ -99,6 +100,7 @@ def resolve_replacements(doc_text: str, replacements: dict[str, str]) -> tuple[d
     resolved = {}
     missing = []
     for old, new in replacements.items():
+        check_time()
         actual = old
         if old not in doc_text:
             parts = WHITESPACE_RE.split(old)

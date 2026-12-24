@@ -7,6 +7,8 @@
 from helpers import check, finish
 
 import base64  # noqa: E402
+import random  # noqa: E402
+from collections import Counter  # noqa: E402
 
 from lxml import etree  # noqa: E402
 
@@ -14,7 +16,7 @@ from hwpx_samples import HP, b64, make_field, paragraph, rebuild, sections  # no
 
 import hwpx_fields  # noqa: E402
 import name_clock  # noqa: E402
-from mcp_server import download_link, file_tools  # noqa: E402
+from mcp_server import download_link, edit_inputs, edit_safety, file_tools  # noqa: E402
 from mcp_server.tools import ToolError  # noqa: E402
 
 CTX = {"base_url": "https://example.test"}
@@ -137,6 +139,26 @@ def check_shapes() -> None:
         check("line breaks count as growth", "너무 커집니다" in str(exc), str(exc))
 
 
+def check_stages() -> None:
+    """겹친 단위 찾기와 옛 글 찾기도 시계를 본다. 겹친 단위는 줄마다 나눠 훑어도 통째로 훑은 것과 같다."""
+    rng, same = random.Random(7), []
+    for _ in range(2000):
+        a, b = ("".join(rng.choice("12일일월년시분 가\n\u2028") for _ in range(rng.randrange(40))) for _ in "ab")
+        whole = [Counter(m[0] for m in edit_safety.DOUBLED_UNIT_RE.finditer(text)) for text in (a * 2, b * 2)]
+        same.append(edit_safety.unit_warnings(a * 2, b * 2) == [f"겹친 단위: {t}" for t in whole[1] - whole[0]][:10])
+    check("doubled units: same as scanning the whole text", all(same), str(same.count(False)))
+    for label, work in (("doubled units", lambda: edit_safety.unit_warnings("가\n나\n다", "라\n마\n바")),
+                        ("old text search", lambda: edit_inputs.resolve_replacements("가", {f"나 {n}": "" for n in range(5)}))):
+        def stopped() -> str:
+            try:
+                with name_clock.name_limit(0.0):
+                    work()
+            except name_clock.NameTimeUp as exc:
+                return str(exc.code)
+            return "끝까지 감"
+        check(f"{label}: looks at the clock inside", SORRY in run(3, stopped)[1])
+
+
 def main() -> None:
     data = sample()
     assert sections(data) and download_link
@@ -145,6 +167,7 @@ def main() -> None:
     check_link(data)
     check_plain_edits(data)
     check_shapes()
+    check_stages()
     finish()
 
 

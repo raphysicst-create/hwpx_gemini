@@ -8,12 +8,16 @@ from __future__ import annotations
 from collections import Counter
 import re
 
+from mcp_server import tools  # noqa: F401  (scripts/를 sys.path에 넣는다)
+from name_clock import check_time  # noqa: E402
+
 DATE_PLACEHOLDER = "[작성 일자]"
 DATE_VALUE_RE = re.compile(r"(?:\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.|"
                            r"(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일)")
 UNIT_END_RE = re.compile(r"\d+(일|월|년|시|분)$")
 # 이어진 숫자는 첫 글자에서만 찾기 시작한다(같은 곳을 찾는다. 긴 숫자 줄에서 시간이 길이의 제곱이 되지 않게)
 DOUBLED_UNIT_RE = re.compile(r"(?<!\d)\d++(일|월|년|시|분)\1")
+DOUBLED_UNITS = ("일일", "월월", "년년", "시시", "분분")
 MAX_UNIT_NOTES = 10
 
 
@@ -54,8 +58,17 @@ def date_budget_profile(reference: dict, output: dict) -> dict:
     return {**reference, "slots": slots}
 
 
+def _doubled_units(text: str) -> Counter[str]:
+    """겹친 단위('3일일')와 그 수. 겹친 문단은 같은 줄이 여러 번 나오므로 같은 줄은 한 번만 훑고 수를 곱한다."""
+    found: Counter[str] = Counter()
+    for line, times in Counter(text.splitlines()).items():
+        check_time()
+        if any(pair in line for pair in DOUBLED_UNITS):
+            for match in DOUBLED_UNIT_RE.finditer(line):
+                found[match[0]] += times
+    return found
+
+
 def unit_warnings(original: str, output: str) -> list[str]:
     """원본에 이미 있던 같은 겹침 횟수는 허용한다. 다른 글은 고치지 않는다."""
-    before = Counter(match[0] for match in DOUBLED_UNIT_RE.finditer(original))
-    after = Counter(match[0] for match in DOUBLED_UNIT_RE.finditer(output))
-    return [f"겹친 단위: {text}" for text in after - before][:MAX_UNIT_NOTES]
+    return [f"겹친 단위: {text}" for text in _doubled_units(output) - _doubled_units(original)][:MAX_UNIT_NOTES]
