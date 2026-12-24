@@ -191,8 +191,8 @@ for n in range(60_000):                                       # 끝이 없는 �
     run.append(make_field(n, "이름", "안내")[0])
     etree.SubElement(run, HP + "t").text = "글"
 started = time.process_time()
-listed = hwpx_fields.describe_fields(root, 500)
+listed, hidden = hwpx_fields.describe_fields(root, 500)
 spent = time.process_time() - started
-check("60,000 unpaired fields stay fast", spent < 8 and len(listed) == 500 and all("blocked" in f for f in listed), f"{spent:.1f}s")
+check("60,000 unpaired fields stay fast", spent < 8 and len(listed) == 500 and hidden == 59_500 and all("blocked" in f for f in listed), f"{spent:.1f}s")
 
 finish()

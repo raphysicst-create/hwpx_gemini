@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,12 +27,14 @@ from page_guard import (
     _estimated_cell_capacity,
     _first_run_char_height,
 )
+from name_clock import check_time
 
 HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
 SLOT_PREFIX = "field:"                 # 고치기 목록("s")에서 누름틀을 가리키는 키의 머리
 MAX_LABEL_CHARS = 150
 MAX_NAMES_IN_ERROR = 40
 MAX_FIELD_GROWTH = 200_000              # 누름틀을 채워 늘어날 글자 수 상한(글 바꾸기 changes의 상한과 같다)
+LINE_BREAK_SIZE = 20                    # 줄바꿈 하나는 요소(hp:lineBreak) 하나가 되므로 이만큼으로 센다
 DIRECTION_RE = re.compile(r"Direction:wstring:(\d{1,6}):")
 
 
@@ -88,7 +91,9 @@ def collect_fields(root: etree._Element) -> list[Field]:
     """문서 순서대로 모든 누름틀. 누름틀은 겹치지 않으므로 열린 것은 늘 하나만 본다(문서 길이에 비례)."""
     found: list[Field] = []
     current: Field | None = None
+    outer: set[etree._Element] = set()          # 지금 누름틀에서 본 hp:t. 그 안에 또 든 hp:t는 바깥 글에 이미 들어 있다
     for element in root.iter(HP + "fieldBegin", HP + "fieldEnd", HP + "t"):
+        check_time()
         if element.tag == HP + "fieldBegin":
             if (element.get("type") or "").upper() != "CLICK_HERE":
                 continue
@@ -98,10 +103,13 @@ def collect_fields(root: etree._Element) -> list[Field]:
             guide = " ".join(_guide(element).split())
             current = Field((name or guide or "누름틀")[:MAX_LABEL_CHARS], bool(name), guide, element, _home(element))
             found.append(current)
+            outer = set()
         elif current is None:
             continue
         elif element.tag == HP + "t":
-            current.nodes.append(element)
+            if not outer or _ancestor(element, "t") not in outer:
+                current.nodes.append(element)
+            outer.add(element)
         elif element.get("beginIDRef") == current.begin.get("id"):
             current.problem = None
             if (_home(element) is not current.home or element.getparent() is current.begin.getparent()
@@ -140,6 +148,7 @@ def resolve_fields(fields: list[Field], values: dict[str, str]) -> list[tuple[Fi
             raise SystemExit(f"안내문이 같은 누름틀이 {len(targets)}개입니다: {name[:40]!r}. "
                              f"{targets[0].key!r}부터 {targets[-1].key!r}까지 번호를 붙여 하나씩 고르세요")
         for item in targets:
+            check_time()
             if item.problem:
                 raise SystemExit(f"{item.problem}: {item.key[:40]!r}")
             if id(item) in chosen:
@@ -147,7 +156,10 @@ def resolve_fields(fields: list[Field], values: dict[str, str]) -> list[tuple[Fi
             chosen[id(item)] = (item, text)
     if missing:
         raise SystemExit(_missing_names(missing, [item.key for item in fields]))
-    growth = sum(max(len(text) - len(item.text), 0) for item, text in chosen.values())      # 이름이 같으면 글이 모두에 복사된다
+    growth = 0                                  # 이름이 같으면 글이 모두에 복사된다
+    for item, text in chosen.values():
+        check_time()
+        growth += max(len(text) - len(item.text), 0) + LINE_BREAK_SIZE * (text.count("\n") + text.count("\r"))
     if growth > MAX_FIELD_GROWTH:
         raise SystemExit(f"누름틀 {len(chosen)}개를 채우면 글이 너무 커집니다(약 {growth}자 늘어남 > {MAX_FIELD_GROWTH}). 더 짧은 글을 넣으세요")
     return list(chosen.values())
@@ -176,6 +188,7 @@ def split_names(root: etree._Element, values: dict[str, str]) -> tuple[dict[str,
     slots: dict[str, tuple[str, str]] = {}
     missing = []
     for name, text in values.items():
+        check_time()
         if squeeze(name) in known:
             in_fields[name] = text
             continue
@@ -193,6 +206,7 @@ def split_names(root: etree._Element, values: dict[str, str]) -> tuple[dict[str,
 
 def fill_field(item: Field, text: str) -> bool:
     """누름틀 안의 글만 바꾼다. 줄바꿈은 문단을 늘리지 않고 hp:lineBreak로 넣는다. 빈칸에 빈 글이면 안내문을 남긴다(False)."""
+    check_time()
     if not text.strip() and not item.filled:
         return False
     if item.nodes:
@@ -220,23 +234,32 @@ def put_lines(target: etree._Element, text: str) -> None:
 
 def snapshot(fields: list[Field]) -> list[tuple[Field, str, bool]]:
     """고치기 전 누름틀마다 (누름틀, 글, 채워져 있었는가)."""
-    return [(item, item.text, item.filled) for item in fields]
+    out = []
+    for item in fields:
+        check_time()
+        out.append((item, item.text, item.filled))
+    return out
 
 
 def settle(before: list[tuple[Field, str, bool]], filled: list[Field]) -> None:
     """이번에 채웠거나(filled) 치환·자리 고치기로 글이 바뀐 누름틀에 '채움' 표시를 하고, 안내문이었던 글은 누름틀 앞 글의
     모양으로 바꾼다. 안내문과 똑같은 글로 채워도 채운 것이다."""
     direct = set(filled)
+    texts: dict[etree._Element, int] = {}       # run → 바로 아래 hp:t의 수(누름틀 여럿이 든 run도 한 번만 센다)
     for item, old, was_filled in before:
+        check_time()
         if item.problem or not item.text.strip() or (item.text == old and item not in direct):
             continue
         item.begin.set("dirty", "1")
         source = next(item.begin.iterancestors(HP + "run"), None)
         if was_filled or source is None or source.get("charPrIDRef") is None:
             continue
-        own = set(item.nodes)
-        for run in dict.fromkeys(node.getparent() for node in item.nodes):
-            if run is not source and all(t in own for t in run.findall(HP + "t")):
+        for run, own in Counter(node.getparent() for node in item.nodes).items():
+            if run is source:
+                continue
+            if run not in texts:
+                texts[run] = len(run.findall(HP + "t"))
+            if own == texts[run]:                    # 이 누름틀의 글만 든 run
                 run.set("charPrIDRef", source.get("charPrIDRef"))
 
 
@@ -245,11 +268,13 @@ def cell_budget_errors(targets: list[tuple[Field, str]], header: etree._Element 
     heights = _char_heights_by_id(header)
     cells: dict[etree._Element, list[tuple[Field, str]]] = {}
     for item, text in targets:
+        check_time()
         cell = _ancestor(item.begin, "tc")
         if cell is not None:
             cells.setdefault(cell, []).append((item, text))
     errors = []
     for cell, inside in cells.items():
+        check_time()
         used = _normalized_len(_all_text(cell))
         after = used + sum(_normalized_len(text) - _normalized_len(item.text) for item, text in inside)
         limit = max(used, _estimated_cell_capacity(cell, _first_run_char_height(cell, heights)))
@@ -286,6 +311,7 @@ def describe_blanks(root: etree._Element, header: etree._Element | None, limit: 
     out = []
     blanks = [blank for blank in name_blanks(root, collect_fields(root)) if not blank.filled]
     for blank in blanks[:limit]:
+        check_time()
         entry: dict[str, Any] = {"name": blank.name, "filled": False, "slot": blank.slot,
                                  "max_chars": _blank_room(blank, room)}
         if blank.shape:
@@ -294,10 +320,12 @@ def describe_blanks(root: etree._Element, header: etree._Element | None, limit: 
     return out, len(blanks) - len(out)
 
 
-def describe_fields(root: etree._Element, limit: int) -> list[dict[str, Any]]:
-    """AI에게 보여 줄 누름틀 목록(문서 순서)."""
+def describe_fields(root: etree._Element, limit: int) -> tuple[list[dict[str, Any]], int]:
+    """AI에게 보여 줄 누름틀 목록(문서 순서)과 limit을 넘어 뺀 수."""
     out = []
-    for item in collect_fields(root)[:limit]:
+    fields = collect_fields(root)
+    for item in fields[:limit]:
+        check_time()
         entry: dict[str, Any] = {"name": item.key, "filled": item.filled}
         if item.named and item.guide and squeeze(item.guide) != squeeze(item.label):
             entry["guide"] = _preview(item.guide, 80)
@@ -306,4 +334,4 @@ def describe_fields(root: etree._Element, limit: int) -> list[dict[str, Any]]:
         if item.problem:
             entry["blocked"] = item.problem
         out.append(entry)
-    return out
+    return out, len(fields) - len(out)

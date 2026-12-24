@@ -17,6 +17,8 @@ from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
 
+from name_clock import check_time  # noqa: E402
+
 NS = {
     "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
     "hs": "http://www.hancom.co.kr/hwpml/2011/section",
@@ -79,6 +81,7 @@ def extract_plain(hwpx_path: Path, *, include_tables: bool = False) -> str:
             query = ".//hp:p" if include_tables else "./hp:p"
             paragraphs = root.xpath(query, namespaces=NS)
             for p in paragraphs:
+                check_time()
                 if not include_tables and _paragraph_is_inside_table(p):
                     continue
                 text = (

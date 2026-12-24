@@ -19,6 +19,8 @@ from zipfile import ZIP_STORED, BadZipFile, ZipFile
 
 from lxml import etree
 
+from name_clock import check_time  # noqa: E402
+
 # HWPX 최소 패키지 11개 파일.
 # 2026. 8. 20.: 이전에는 아래 4개(mimetype·content.hpf·header.xml·section0.xml)만
 # 검사해서, Preview/ 2개와 META-INF/container.rdf가 빠진 9파일 패키지가 전 검사를
@@ -72,7 +74,8 @@ def body_junk_errors(section_name: str, root: etree._Element) -> list[str]:
     """Return errors for text that came from a tool instead of the document."""
 
     found: list[str] = []
-    for node in root.xpath(".//hp:t", namespaces=NS):
+    for node in root.xpath(".//hp:t[not(parent::hp:t)]", namespaces=NS):          # 안에 또 든 hp:t의 글은 바깥 글에 이미 있다
+        check_time()
         text = "".join(node.itertext())
         found.extend(
             f"{section_name}: {name} in body: {text.strip()[:40]!r}"
@@ -96,6 +99,7 @@ def table_grid_errors(section_name: str, root: etree._Element, budget: list[int]
     if budget is None:
         budget = [DOC_GRID_LIMIT]
     for number, table in enumerate(root.xpath(".//hp:tbl", namespaces=NS)):
+        check_time()
         label = f"{section_name} table {number}"
         table_rows = table.xpath("./hp:tr", namespaces=NS)
         # rowCnt·colCnt가 없는 표(올린 양식에 있음)는 실제 칸에서 크기를 얻는다.
@@ -144,6 +148,7 @@ def table_grid_errors(section_name: str, root: etree._Element, budget: list[int]
             note(f"rowCnt={rows} but {len(table_rows)} rows")
         for row_index, tr in enumerate(table_rows):
             for tc in tr.xpath("./hp:tc", namespaces=NS):
+                check_time()
                 addr = tc.find("hp:cellAddr", NS)
                 span = tc.find("hp:cellSpan", NS)
                 try:
@@ -239,6 +244,7 @@ def validate(hwpx_path: str) -> list[str]:
 
         # Check XML well-formedness
         for name in dict.fromkeys(names):
+            check_time()
             if name.endswith(".xml") or name.endswith(".hpf"):
                 try:
                     data = zf.read(name)
@@ -261,6 +267,7 @@ def validate(hwpx_path: str) -> list[str]:
                 if not section_name.startswith("Contents/section"):
                     continue
                 for img in section_root.xpath(".//hc:img", namespaces=NS):
+                    check_time()
                     ref = img.get("binaryItemIDRef", "")
                     if ref and ref not in manifest_ids:
                         errors.append(

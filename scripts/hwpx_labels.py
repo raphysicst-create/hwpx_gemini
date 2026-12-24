@@ -21,6 +21,7 @@ from typing import Iterable, NamedTuple
 from lxml import etree
 
 from hwpx_slots import WHITESPACE, _all_text, _normalized_len, cell_edit_block_reason, owned_cells, squeeze
+from name_clock import ScanLimit, check_time
 
 HP = "{http://www.hancom.co.kr/hwpml/2011/paragraph}"
 BLANK_PREFIX = "blank:"
@@ -58,12 +59,9 @@ CHECKBOX_RE = re.compile(r"[□☐■☑✓]")
 MARK_CHARS_RE = re.compile(r"[:：(㊞]|_{3,}+")
 
 
-class ScanLimit(SystemExit):
-    """문서가 너무 커서 빈칸의 이름을 찾지 않았다. 글은 사용자에게 그대로 보여도 되는 말."""
-
-
 def grid_too_big(root: etree._Element) -> bool:
     area = sum(1 for cell in root.iter(HP + "tc") for _ in cell.iterancestors(HP + "tbl"))
+    check_time()
     for span in root.iter(HP + "cellSpan"):
         area += max(_number(span, "rowSpan", 1), 1) * max(_number(span, "colSpan", 1), 1) - 1
     return area > MAX_GRID
@@ -73,6 +71,7 @@ def lines_too_big(root: etree._Element) -> bool:
     """줄 속 빈자리를 찾는 일이 상한을 넘는가. 찾기 전에 문서를 한 번만 훑어 센다."""
     work = PIECE_BASE * sum(1 for _ in root.iter(HP + "run", HP + "t")) + LINE_BASE * sum(1 for _ in root.iter(HP + "fieldBegin"))
     for paragraph in root.iter(HP + "p"):
+        check_time()
         if work > MAX_LINE_WORK:
             return True
         line = read_line(paragraph)
@@ -289,6 +288,7 @@ def read_table(table: etree._Element) -> list[Cell]:
     cells: list[Cell] = []
     grid: dict[tuple[int, int], Cell] = {}
     for element in owned_cells(table):
+        check_time()
         addr, span = element.find(HP + "cellAddr"), element.find(HP + "cellSpan")
         if addr is None:
             return []
@@ -415,6 +415,7 @@ class Layout:
             after[cell] = after[cell.right] + 1 if level(cell.right, cell) else 0
 
         for cell in self.cells:
+            check_time()
             left = cell.left
             if left is not None and left.label and not self.is_value(left):
                 side[cell], steps[cell] = left, 1
@@ -496,6 +497,7 @@ def _give_names(blanks: list[Blank], depth: int = 1) -> None:
     for blank in blanks:
         groups.setdefault(squeeze(short(blank, depth)), []).append(blank)
     for group in groups.values():
+        check_time()
         if len(group) == 1:
             group[0].name = short(group[0], depth) + ("#1" if depth > len(group[0].names) else "")
         elif len({squeeze(blank.names[-1]) for blank in group}) == 1:
@@ -523,6 +525,7 @@ def collect_blanks(root: etree._Element, taken: set[str]) -> list[Blank]:
         return index.get(inner, 0)
 
     for number, table in enumerate(root.iter(HP + "tbl")):
+        check_time()
         cells = read_table(table)
         if not cells:
             continue
@@ -542,6 +545,7 @@ def collect_blanks(root: etree._Element, taken: set[str]) -> list[Blank]:
         used = {place.label for place in places}
         heads = {place.label.row for place in places if place.over}           # 머리글 줄
         for place in places:
+            check_time()
             cell = place.cell
             path = beside[cell.element] = outer(cell, place.path)
             text = _all_text(cell.element)
@@ -555,12 +559,14 @@ def collect_blanks(root: etree._Element, taken: set[str]) -> list[Blank]:
             found.append(Blank(path, f"cell:{number}:{cell.row}:{cell.col}", first_line(cell), cell.element,
                                shape=shape, label=(first_line(place.label), 0), nth=place.nth, extent=place.extent))
         for cell in cells:
+            check_time()
             if cell.label and cell not in used and not layout.is_value(cell):
                 spare.append((squeeze(cell.label), Blank(outer(cell, [*layout.groups(cell), cell.label]), "",
                                                          first_line(cell), cell.element, label=(first_line(cell), 0),
                                                          extent=max(layout.size[layout.top[cell]] - layout.depth[cell] - 1, 1)
                                                          if cell.row in heads else 1)))
     for paragraph, order in index.items():
+        check_time()
         lined = line_spots(paragraph)
         if lined is None:
             continue
@@ -582,6 +588,7 @@ def collect_blanks(root: etree._Element, taken: set[str]) -> list[Blank]:
     _give_names(found)
     used_names = set(taken)
     for blank in found:
+        check_time()
         name, n = blank.name, 1
         while squeeze(blank.name) in used_names:
             blank.name = f"{name}(칸)" if n == 1 else f"{name}(칸 {n})"
@@ -597,6 +604,7 @@ class LabelIndex:
         self.exact = {squeeze(blank.name): blank for blank in blanks}
         self.loose: dict[str, list[Blank]] = {}
         for blank in blanks:
+            check_time()
             for name in {squeeze(name) for name in blank.names}:
                 self.loose.setdefault(name, []).append(blank)
 

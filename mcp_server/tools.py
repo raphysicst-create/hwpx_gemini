@@ -31,6 +31,7 @@ if str(SCRIPTS) not in sys.path:
 import build_hwpx  # noqa: E402
 import fix_namespaces  # noqa: E402
 import hwpx_slots  # noqa: E402
+import name_clock  # noqa: E402
 import validate as validate_mod  # noqa: E402
 
 from lxml import etree  # noqa: E402
@@ -66,7 +67,10 @@ class Workdir:
 def _call_script(fn, *args, **kwargs):
     """scripts/ 함수는 오류 때 SystemExit을 던진다. 서버가 죽지 않게 ToolError로 바꾼다."""
     try:
-        return fn(*args, **kwargs)
+        name_clock.check_time()          # 이름으로 채우는 중이면 단계마다 시간 상한을 본다
+        result = fn(*args, **kwargs)
+        name_clock.check_time()
+        return result
     except SystemExit as exc:
         raise ToolError(str(exc.code) if exc.code not in (None, 0) else "스크립트가 중단되었습니다.")
     except ToolError:

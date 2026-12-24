@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from itertools import accumulate, islice
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Callable, Iterable
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from lxml import etree
@@ -31,6 +31,7 @@ from hwpx_fields import (
     cell_budget_errors, collect_fields, fill_field, lines_over, put_lines, resolve_fields, settle, snapshot,
 )
 from hwpx_labels import fill_spots, has_blanks, is_blank_text, line_spots
+from name_clock import NameTimeUp, check_time, name_limit, now
 from page_guard import BlankRoom, _char_heights_by_id, _parse_header, collect_text_budget_profile
 
 NS = {
@@ -944,6 +945,7 @@ def set_paragraphs(
     paragraphs = root.xpath(".//hp:p", namespaces=NS)
     changed = 0
     for target in targets:
+        check_time()
         if target.index >= len(paragraphs):
             raise SystemExit(
                 f"문단 인덱스 범위 초과: {target.index} "
@@ -960,6 +962,8 @@ def set_paragraphs(
 
 
 MAX_REPLACE_GROWTH = 400_000
+MARK_SECONDS = 2.0                            # 이름을 쓰지 않은 고치기에서 누름틀의 '채움' 표시에 쓰는 시간 상한
+MARK_NOTE = "누름틀이 너무 많거나 커서, 글이 바뀐 누름틀에 '채움' 표시를 다 하지 못했습니다. 한글에서 누름틀 글의 색과 인쇄를 확인하세요"
 MAX_REPLACE_STEPS = 1_000_000                 # 문서 하나에서 옛 글이 나온 자리를 보는 횟수
 MAX_SKIPPED_SAMPLES = 3
 
@@ -1097,6 +1101,7 @@ def replace_text(
     if not replacements:
         return 0
     for paragraph in root.xpath(".//hp:p", namespaces=NS):
+        check_time()
         pieces = [piece for node in _direct_text_nodes(paragraph) for piece in _text_pieces(node)]
         values = [getattr(element, attr) or "" for element, attr in pieces]
         hits = _find_hits("".join(values), replacements, steps, skipped)
@@ -1129,6 +1134,7 @@ def _find_cells(root: etree._Element, targets: Iterable[CellTarget]) -> list[etr
     found: dict[tuple[int, int, int], etree._Element] = {}
     for number, coords in left.items():
         for cell in owned_cells(tables[number]):
+            check_time()
             if not coords:
                 break
             addr = cell.find("hp:cellAddr", namespaces=NS)
@@ -1157,6 +1163,7 @@ def set_cells(root: etree._Element, targets: Iterable[CellTarget]) -> int:
                              "바깥 제목의 실제 문단 또는 내부 셀을 선택하세요")
     changed = 0
     for target, cell in selected:
+        check_time()
         if "\n" in target.text and is_blank_text(_node_text(cell)):
             _put_text_preserving_first_run(cell, "")        # 빈 칸에 여러 줄: 문단을 늘리지 않고 줄바꿈으로 넣는다
             put_lines(_text_nodes(cell)[0], target.text)
@@ -1258,11 +1265,13 @@ def preflight_text_budget(
     if blanks:
         every = list(section_root.iter(f"{{{NS['hp']}}}p"))
         for index, values in blanks.items():
+            check_time()
             for text in values.values():
                 errors.extend(_quality_errors(f"문단 {index}의 빈자리", text, max_hangul_run))
             budget_errors.extend(_blank_budget_errors(_blank_paragraph(every, index), values, room))
     cells = list(cells)
     for cell, element in zip(cells, _find_cells(section_root, cells)):
+        check_time()
         if is_blank_text(_node_text(element)) and (over := lines_over(element, cell.text, heights)):
             budget_errors.append(f"셀 table={cell.table_index}, row={cell.row}, col={cell.col}, {over}")
         if cell_edit_block_reason(element):
@@ -1337,6 +1346,19 @@ def _validate_input(zf: ZipFile) -> None:
         raise SystemExit(f"지원하지 않는 mimetype입니다: {mimetype}")
 
 
+def _with_mark_limit(work: Callable[[], Any], seconds: float | None, notes: list[str] | None) -> Any:
+    """누름틀 표시 일을 seconds 안에서 한다(None이면 부른 쪽의 상한만). 넘으면 None을 돌려주고 notes에 적는다."""
+    try:
+        with name_limit(None if seconds is None else now(), seconds):
+            return work()
+    except NameTimeUp:
+        if seconds is None:
+            raise
+        if notes is not None and MARK_NOTE not in notes:
+            notes.append(MARK_NOTE)
+        return None
+
+
 def _pack_from_original(
     input_path: Path,
     output_path: Path,
@@ -1346,8 +1368,10 @@ def _pack_from_original(
     fields: dict[str, str] | None = None,
     skipped: dict[str, list[str]] | None = None,
     blanks: dict[int, dict[int, str]] | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[int, int, int, int]:
-    """blanks: 문단 번호 → {그 문단의 몇 번째 빈자리: 글}. (치환 수, 칸 수, 문단 수, 채운 누름틀 수)를 돌려준다."""
+    """blanks: 문단 번호 → {그 문단의 몇 번째 빈자리: 글}. (치환 수, 칸 수, 문단 수, 채운 누름틀 수)를 돌려준다.
+    notes: 고쳤지만 다 하지 못한 일이 있으면 여기에 적는다."""
     if (input_path.resolve() == output_path.resolve()
             or (output_path.exists() and input_path.samefile(output_path))):
         raise SystemExit("원본을 덮어쓰지 않습니다. 별도 출력 사본 경로를 선택하세요")
@@ -1366,17 +1390,25 @@ def _pack_from_original(
         root = join_sections(list(sections.values()))
 
         # 누름틀은 고치기 전에 짝지어 둔다: 치환·자리 고치기로 안내문이 바뀐 누름틀도 채운 것으로 표시한다.
-        all_fields = collect_fields(root)
-        before = snapshot(all_fields)
+        # 이름으로 채울 때는 부른 쪽의 시간 상한을 따른다. 아니면 표시에만 짧은 상한을 두고, 넘으면 표시 없이 고치고 알린다.
+        marking = MARK_SECONDS if not fields and not blanks else None
+        def read_marks() -> tuple[list, list]:
+            found = collect_fields(root)
+            return found, snapshot(found)
+
+        all_fields, before = _with_mark_limit(read_marks, marking, notes) or ([], None)
         targets = resolve_fields(all_fields, fields or {})
         every = list(root.iter(f"{{{NS['hp']}}}p")) if blanks else []
         text_changes = replace_text(root, replacements, skipped=skipped)
         cell_changes = set_cells(root, cells)
         paragraph_changes = set_paragraphs(root, paragraphs, char_styles)
         for index, values in (blanks or {}).items():
+            check_time()
             fill_spots(_blank_paragraph(every, index), values)
         filled = [item for item, text in targets if fill_field(item, text)]
-        settle(before, filled)
+        if before is not None:
+            _with_mark_limit(lambda: settle(before, filled), marking, notes)
+        check_time()
 
         write_raw_preserving_zip(
             input_path,

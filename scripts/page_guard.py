@@ -18,6 +18,7 @@ from typing import Any, List, Tuple
 from lxml import etree
 from hwpx_labels import line_spots, lines_too_big, open_room
 from hwpx_slots import _normalized_len, _parse_section, owned_cells
+from name_clock import check_time
 
 NS = {
     "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
@@ -246,6 +247,7 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
     # 원작의 "".join(text.split()) 대신 _normalized_len(같은 수, 낱말 목록을 만들지 않음)을 쓴다.
     paragraphs = root.xpath(".//hp:p", namespaces=NS)
     for idx, p in enumerate(paragraphs):
+        check_time()
         if _is_container_paragraph(p):
             continue
         text = _direct_run_text_of(p)
@@ -275,6 +277,7 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
     for table_idx, table in enumerate(tables):
         seen_cells: dict[tuple[str, str], int] = {}
         for cell in owned_cells(table):
+            check_time()
             addr = cell.find("hp:cellAddr", namespaces=NS)
             if addr is None:
                 continue

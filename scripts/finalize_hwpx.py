@@ -22,6 +22,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from edit_hwpx import write_raw_preserving_zip  # noqa: E402
+from name_clock import check_time  # noqa: E402
 
 NS = {
     "hp": "http://www.hancom.co.kr/hwpml/2011/paragraph",
@@ -171,6 +172,7 @@ def find_layout_warnings(
 
             for table_index, tbl in enumerate(root.xpath(".//hp:tbl", namespaces=NS), start=1):
                 for tc in tbl.xpath(".//hp:tc", namespaces=NS):
+                    check_time()
                     row, col = _cell_addr(tc)
                     _, height = _cell_size(tc)
                     paras = [p for p in _paragraph_texts(tc) if p]

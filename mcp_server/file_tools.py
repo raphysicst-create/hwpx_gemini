@@ -25,8 +25,9 @@ import hashlib
 import re
 import shutil
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Iterator, NamedTuple
 
 from lxml import etree
 
@@ -46,6 +47,7 @@ import fix_namespaces  # noqa: E402
 import hwpx_fields  # noqa: E402
 import hwpx_labels  # noqa: E402
 import hwpx_slots  # noqa: E402
+import name_clock  # noqa: E402
 import page_guard  # noqa: E402
 import text_extract  # noqa: E402
 
@@ -137,6 +139,16 @@ def _check_replacement_growth(doc_text: str, replacements: dict[str, str]) -> No
         raise ToolError(f"치환 결과가 너무 커집니다(약 {growth}자 늘어남 > {MAX_REPLACEMENT_GROWTH}).")
 
 
+@contextmanager
+def _names_in_time(started: float | None) -> Iterator[None]:
+    """이름으로 채우는 고치기 전체(검사까지)에 거는 시간 상한. 넘으면 결과를 주지 않고 ToolError로 끝난다."""
+    try:
+        with name_clock.name_limit(started):
+            yield
+    except name_clock.ScanLimit as exc:
+        raise ToolError(str(exc.code))
+
+
 def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """실제 공백 키를 edit에 반영하고 원작 편집·정리 순서로 고친다. (고친 수·못 찾은 글, 예산 초과)."""
     doc_text = _call_script(_all_t_text, source)
@@ -162,8 +174,9 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
         raise ToolError(BUDGET_ERROR + "; ".join(_with_names(over[:5], names))[:600])
     packed = output.with_name(output.stem + "-packed.hwpx")
     skipped: dict[str, list[str]] = {}
+    undone: list[str] = []
     text_n, cell_n, para_n, field_n = _call_script(
-        edit_hwpx._pack_from_original, source, packed, edit["r"], cells, paragraphs, fields, skipped, blanks)
+        edit_hwpx._pack_from_original, source, packed, edit["r"], cells, paragraphs, fields, skipped, blanks, undone)
     partial = [f"더 긴 숫자의 일부라 바꾸지 않음: {', '.join(map(repr, found))} 속 {old[:40]!r}. "
                "이 숫자도 바꾸려면 숫자 전체를 옛 글로 넣으세요" for old, found in list(skipped.items())[:10]]
     named_cells = sum(key.startswith("cell:") for key in names)
@@ -175,9 +188,14 @@ def apply_edit(source: Path, output: Path, edit: dict[str, Any]) -> tuple[dict[s
     removed = _call_script(finalize_hwpx.strip_linesegarray, packed, output)
     info = {"text_replacements": text_n, "cells_updated": cell_n, "paragraphs_updated": para_n,
             "fields_filled": field_n, "linesegarray_removed": removed, "not_found": missing,
-            "warnings": partial + unit_warnings(original_text, _call_script(
+            "warnings": partial + undone + unit_warnings(original_text, _call_script(
                 text_extract.extract_plain, output, include_tables=True))}
     return info, over
+
+
+def _uses_names(edit: dict[str, Any]) -> bool:
+    """누름틀·이름표 빈칸을 채우는 고치기인가(시간 상한을 거는 기준)."""
+    return any(key.startswith((hwpx_fields.SLOT_PREFIX, hwpx_labels.BLANK_PREFIX)) for key in edit["s"])
 
 
 def _name_slots(source: Path, edit: dict[str, Any]) -> dict[str, str]:
@@ -185,7 +203,7 @@ def _name_slots(source: Path, edit: dict[str, Any]) -> dict[str, str]:
     링크에는 자리가 남으므로 다시 만들 때 이름을 또 찾지 않는다. 누름틀 이름은 그대로 둔다."""
     prefix = hwpx_fields.SLOT_PREFIX
     wanted = {key[len(prefix):]: text for key, text in edit["s"].items() if key.startswith(prefix)}
-    if not wanted and not any(key.startswith(hwpx_labels.BLANK_PREFIX) for key in edit["s"]):
+    if not _uses_names(edit):
         return {}
     root = _call_script(hwpx_slots._parse_section, source)
     _call_script(hwpx_labels.check_size, root, _call_script(page_guard._parse_header, source))
@@ -233,6 +251,7 @@ def materialize(claims: dict[str, Any], out: Path) -> str:
     edits = claims.get("e", [])
     if not isinstance(edits, list) or len(edits) > MAX_EDIT_CHAIN or not all(isinstance(e, dict) for e in edits):
         raise ToolError("링크 내용이 올바르지 않습니다.")
+    started = name_clock.now()
     with Workdir() as wd:
         if isinstance(claims.get("p"), dict) and claims["p"].get("kind") in ("compose", "document"):
             params, _ = tools.compose_params(claims["p"])
@@ -262,7 +281,9 @@ def materialize(claims: dict[str, Any], out: Path) -> str:
             raise ToolError("링크 내용이 올바르지 않습니다.")
         for i, raw in enumerate(edits):
             nxt = wd.path / f"edit{i}.hwpx"
-            apply_edit(current, nxt, edit_request(raw))
+            step = edit_request(raw)
+            with _names_in_time(started if _uses_names(step) else None):
+                apply_edit(current, nxt, step)
             current = nxt
         shutil.copyfile(current, out)
     return edited_name(name) if edits else name
@@ -304,19 +325,21 @@ def tool_read_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> d
     return result
 
 
-def _fields(path: Path) -> dict[str, Any]:
+def _fields(path: Path, started: float) -> dict[str, Any]:
     """채울 빈칸이 있으면 {"fields": 누름틀 다음 이름표 빈칸, "fields_usage": 쓰는 법}. 문서가 너무 커서
-    이름을 찾지 않았으면 {"fields_not_listed": 이유}."""
-    root, header = hwpx_slots._parse_section(path), page_guard._parse_header(path)
+    이름을 찾지 않았으면 {"fields_not_listed": 이유}. started: 도구가 시작된 때(시간 상한을 여기부터 센다)."""
     try:
-        hwpx_labels.check_size(root, header)
-    except hwpx_labels.ScanLimit as exc:
+        with name_clock.name_limit(started):
+            root, header = hwpx_slots._parse_section(path), page_guard._parse_header(path)
+            hwpx_labels.check_size(root, header)
+            found, hidden = hwpx_fields.describe_fields(root, MAX_FIELDS_OUT)
+            blanks, more = hwpx_fields.describe_blanks(root, header, MAX_BLANKS_OUT)
+    except name_clock.ScanLimit as exc:
         return {"fields_not_listed": str(exc.code)}
-    found = hwpx_fields.describe_fields(root, MAX_FIELDS_OUT)
-    blanks, more = hwpx_fields.describe_blanks(root, header, MAX_BLANKS_OUT)
     if not (found or blanks):
         return {}
     note = f" 빈칸 {more}개는 목록에서 줄였습니다. '성명#40'처럼 같은 방식의 이름으로 채울 수 있습니다." if more else ""
+    note += f" 누름틀 {hidden}개는 목록에서 줄였습니다." if hidden else ""
     return {"fields": found + blanks, "fields_usage": FIELDS_USAGE + note}
 
 
@@ -337,11 +360,12 @@ def _structure(path: Path) -> str:
 
 
 def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+    started = name_clock.now()
     with Workdir() as wd:
         src = load_source(wd, args, "hwpx")
         profile = _call_script(hwpx_slots.collect_slots, src.path, 80,
                                include_empty_cells=bool(args.get("include_empty_cells", True)))
-        fields = _call_script(_fields, src.path)
+        fields = _call_script(_fields, src.path, started)
         slots = profile["slots"]
         empty = {(slot["table"], slot["row"], slot["col"]): slot for slot in slots[:MAX_SLOTS_OUT] if slot.get("empty")}
         for key, size in _call_script(page_guard.empty_cell_room, src.path, set(empty)).items():
@@ -361,6 +385,7 @@ def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> 
 
 
 def tool_edit_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+    started = name_clock.now()
     edit = edit_request({"s": args.get("slot_values"), "r": args.get("replacements"), "fields": args.get("fields"),
                          "changes": args.get("changes"), "slot_changes": args.get("slot_changes"),
                          "o": args.get("allow_over_budget", False)})
@@ -368,9 +393,10 @@ def tool_edit_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> d
     with Workdir() as wd:
         src = load_source(wd, args, "hwpx")
         out = wd.path / "result.hwpx"
-        info, over = apply_edit(src.path, out, edit)
-        result: dict[str, Any] = {"edit": info, "validate": validate_report(out),
-                                  "page_guard": page_guard_report(src.path, out), "filename": edited_name(src.filename)}
+        with _names_in_time(started if _uses_names(edit) else None):
+            info, over = apply_edit(src.path, out, edit)
+            result: dict[str, Any] = {"edit": info, "validate": validate_report(out),
+                                      "page_guard": page_guard_report(src.path, out), "filename": edited_name(src.filename)}
         notes = [f"예산 초과(허용함): {x}" for x in over[:10]]
         notes += info["warnings"]
         if info["not_found"]:

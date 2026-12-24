@@ -17,6 +17,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from edit_hwpx import write_raw_preserving_zip  # noqa: E402
+from name_clock import check_time  # noqa: E402
 
 NS_MAP = {
     "http://www.hancom.co.kr/hwpml/2011/head": "hh",
@@ -88,6 +89,7 @@ def fix_xml_bytes(name: str, data: bytes) -> bytes:
             ns_aliases[alias] = NS_MAP[uri]
 
     for old_prefix, new_prefix in ns_aliases.items():
+        check_time()
         text = text.replace(f"xmlns:{old_prefix}=", f"xmlns:{new_prefix}=")
         text = text.replace(f"<{old_prefix}:", f"<{new_prefix}:")
         text = text.replace(f"</{old_prefix}:", f"</{new_prefix}:")
