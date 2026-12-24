@@ -1114,34 +1114,43 @@ def replace_text(
     return changed
 
 
-def _find_cell(root: etree._Element, target: CellTarget) -> etree._Element:
+def _find_cells(root: etree._Element, targets: Iterable[CellTarget]) -> list[etree._Element]:
+    """자리마다 그 칸. 자리가 많아도 표는 하나에 한 번만 훑는다."""
+    targets = list(targets)
     tables = root.xpath(".//hp:tbl", namespaces=NS)
-    if target.table_index >= len(tables):
-        raise SystemExit(
-            f"표 인덱스 범위 초과: {target.table_index} "
-            f"(문서 표 수: {len(tables)})"
-        )
-
-    table = tables[target.table_index]
-    for cell in owned_cells(table):
-        addr = cell.find("hp:cellAddr", namespaces=NS)
-        if addr is None:
-            continue
-        if (
-            int(addr.get("rowAddr", "-1")) == target.row
-            and int(addr.get("colAddr", "-1")) == target.col
-        ):
-            return cell
-
-    raise SystemExit(
-        f"셀을 찾을 수 없습니다: table={target.table_index}, "
-        f"row={target.row}, col={target.col}"
-    )
+    left: dict[int, set[tuple[int, int]]] = {}
+    for target in targets:
+        if target.table_index >= len(tables):
+            raise SystemExit(
+                f"표 인덱스 범위 초과: {target.table_index} "
+                f"(문서 표 수: {len(tables)})"
+            )
+        left.setdefault(target.table_index, set()).add((target.row, target.col))
+    found: dict[tuple[int, int, int], etree._Element] = {}
+    for number, coords in left.items():
+        for cell in owned_cells(tables[number]):
+            if not coords:
+                break
+            addr = cell.find("hp:cellAddr", namespaces=NS)
+            if addr is None:
+                continue
+            coord = (int(addr.get("rowAddr", "-1")), int(addr.get("colAddr", "-1")))
+            if coord in coords:                 # 주소가 겹치면 앞의 칸
+                coords.discard(coord)
+                found[(number, *coord)] = cell
+    for target in targets:
+        if (target.table_index, target.row, target.col) not in found:
+            raise SystemExit(
+                f"셀을 찾을 수 없습니다: table={target.table_index}, "
+                f"row={target.row}, col={target.col}"
+            )
+    return [found[(target.table_index, target.row, target.col)] for target in targets]
 
 
 def set_cells(root: etree._Element, targets: Iterable[CellTarget]) -> int:
     # Validate every scope before mutating even one node.
-    selected = [(target, _find_cell(root, target)) for target in targets]
+    targets = list(targets)
+    selected = list(zip(targets, _find_cells(root, targets)))
     for target, cell in selected:
         if cell_edit_block_reason(cell):
             raise SystemExit(f"복합 셀 전체 치환 금지: table={target.table_index}, row={target.row}, col={target.col}. "
@@ -1252,8 +1261,8 @@ def preflight_text_budget(
             for text in values.values():
                 errors.extend(_quality_errors(f"문단 {index}의 빈자리", text, max_hangul_run))
             budget_errors.extend(_blank_budget_errors(_blank_paragraph(every, index), values, room))
-    for cell in cells:
-        element = _find_cell(section_root, cell)
+    cells = list(cells)
+    for cell, element in zip(cells, _find_cells(section_root, cells)):
         if is_blank_text(_node_text(element)) and (over := lines_over(element, cell.text, heights)):
             budget_errors.append(f"셀 table={cell.table_index}, row={cell.row}, col={cell.col}, {over}")
         if cell_edit_block_reason(element):

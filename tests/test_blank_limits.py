@@ -16,6 +16,7 @@ from lxml import etree  # noqa: E402
 
 from hwpx_samples import HP, b64, make_field, paragraph, rebuild, sections, text_of  # noqa: E402
 
+import edit_hwpx  # noqa: E402
 import hwpx_labels  # noqa: E402
 from mcp_server.tools import ToolError, _call_script  # noqa: E402
 
@@ -151,6 +152,28 @@ def check_limits(port: int) -> None:
     check("limit: ordinary changes still work", not err and "전화" in grid(base64.b64decode(res["hwpx_base64"])).values(), str(res)[:300])
 
 
+def check_many_names(port: int) -> None:
+    """이름을 많이 채워도 칸마다 표 전체를 다시 찾지 않는다(찾는 횟수로 본다). 넣은 자리만 바뀐다."""
+    root = sections(make(port, [ROSTER]))[SECTION]
+    cells = [edit_hwpx.CellTarget(0, row, col, f"{row}-{col}") for row in range(30, 0, -1) for col in (1, 2, 3)]
+    scans, original = [], edit_hwpx.owned_cells
+    edit_hwpx.owned_cells = lambda table: scans.append(1) or original(table)
+    try:
+        changed = edit_hwpx.set_cells(root, iter(cells))
+    finally:
+        edit_hwpx.owned_cells = original
+    table = next(root.iter(HP + "tbl"))
+    got = {(int(a.get("rowAddr")), int(a.get("colAddr"))): text_of(cell) for cell in original(table) for a in [cell.find(HP + "cellAddr")]}
+    check("many names: the table is scanned once", changed == 90 and len(scans) == 1, f"{changed}, {len(scans)}")
+    check("many names: every text is in its own cell", all(got[(r, c)] == (f"{r}-{c}" if c and r else ROSTER[r][c]) for r in range(31) for c in range(4)), str(got)[:300])
+    for target in ((0, 99, 0), (9, 0, 0)):
+        try:
+            edit_hwpx.set_cells(root, [edit_hwpx.CellTarget(*target, "가")])
+            check(f"many names: {target} is refused", False)
+        except SystemExit as exc:
+            check(f"many names: {target} is refused", "찾을 수 없습니다" in str(exc) or "범위 초과" in str(exc), str(exc))
+
+
 def check_speed() -> None:
     """칸 수·글 조각 수가 늘어도 시간이 제곱으로 늘지 않는다."""
     def row(cells: int) -> etree._Element:
@@ -182,6 +205,7 @@ def main() -> None:
     check_two_row_header(port)
     check_random_tables()
     check_limits(port)
+    check_many_names(port)
     check_speed()
     check_error_words()
     finish()

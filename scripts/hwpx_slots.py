@@ -114,8 +114,8 @@ def _paragraph_slots(root: etree._Element, preview_len: int) -> list[dict[str, A
 
 def owned_cells(table: etree._Element) -> list[etree._Element]:
     """Each cell belongs to its nearest table, never to an enclosing table too."""
-    return [cell for cell in table.xpath(".//hp:tc", namespaces=NS)
-            if cell.xpath("ancestor::hp:tbl[1]", namespaces=NS)[0] is table]
+    hp = f"{{{NS['hp']}}}"
+    return [cell for cell in table.iter(hp + "tc") if next(cell.iterancestors(hp + "tbl")) is table]
 
 
 def cell_edit_block_reason(cell: etree._Element) -> str | None:

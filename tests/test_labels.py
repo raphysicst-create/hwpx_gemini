@@ -293,6 +293,16 @@ def tables(count: int, rows: int, cols: int, span: int = 1) -> etree._Element:
     return root
 
 
+def nested(depth: int, cells: int) -> etree._Element:
+    """한 줄 표의 첫 칸에 또 표가 든 것을 depth겹."""
+    root = tables(1, 1, cells)
+    for _ in range(depth - 1):
+        outer = tables(1, 1, cells)
+        outer.find(".//" + HP + "tc/" + HP + "subList").append(root[0])
+        root = outer
+    return root
+
+
 for label, root in (("spaces", body(["가" + " " * 998 + "나"] * 1500)), ("colons", body([":" * 1000] * 160)),
                     ("labels", body(["가: " * 333] * 160)), ("open brackets", body(["( " * 500] * 160)),
                     ("underscores", body(["_" * 499 + "가" + "_" * 499] * 1500)), ("blank lines", body(["성명:      (인)"] * 10000)),
@@ -307,7 +317,10 @@ for label, root in (("spaces", body(["가" + " " * 998 + "나"] * 1500)), ("colo
     check(f"speed: {label}", spent < 6, f"{spent:.1f}s, {len(blanks)}")
     print(f"INFO {label}: {spent:.2f}s, {len(blanks)} blanks")
     check(f"speed: {label}: names are unique", len({b.name for b in blanks}) == len(blanks))
-for label, root in (("colons", body([":" * 1000] * 1500)), ("labels", body(["가: " * 333] * 1500)), ("huge spans", tables(300, 2, 2, 20000)),
+for label, root in (("colons", body([":" * 1000] * 1500)), ("labels", body(["가: " * 333] * 1500)),
+                    ("open brackets", body(["( " * 500] * 1500)), ("huge spans", tables(300, 2, 2, 20000)),
+                    ("tables in tables", nested(40, 40)),
+                    ("long text", body(["가" * 5000] * 300)), ("many elements", tables(1, 1, 300_000).find(".//" + HP + "tr")),
                     ("overlapping cells", tables(300, 2, 2, 100))):
     started, refused = time.process_time(), False
     try:

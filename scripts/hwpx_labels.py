@@ -27,10 +27,12 @@ BLANK_PREFIX = "blank:"
 MAX_LABEL_CHARS = 30            # 이보다 긴 글은 이름표가 아니라 설명으로 본다
 MAX_LINE_CHARS = 1000           # 이보다 긴 문단에서는 빈자리를 찾지 않는다
 MAX_MARKS = 60                  # 한 줄에서 볼 쌍점·밑줄 자리 수
-MAX_GRID = 20_000               # 문서의 표 칸 수(합친 칸은 넓이로) 상한. 넘으면 이름을 찾지 않고 알린다
-MAX_LINE_WORK = 8_000_000       # 문서의 줄을 훑는 일의 상한. 아래 값과 줄마다 (글자 수 x 쌍점·밑줄·괄호 수)를 더한다
-LINE_BASE = 200                 # 문단 하나, 누름틀 하나
+MAX_GRID = 15_000               # 문서의 표 칸 수(합친 칸은 넓이로, 표 속 표의 칸은 겹친 표 수만큼) 상한. 넘으면 이름을 찾지 않고 알린다
+MAX_LINE_WORK = 6_000_000       # 문서의 줄을 훑는 일의 상한. 아래 값과 줄마다 (글자 수 x 쌍점·밑줄·괄호 수)를 더한다
+LINE_BASE = 200                 # 문단 하나(겹친 문단은 겹친 수만큼), 누름틀 하나
 PIECE_BASE = 40                 # 글 조각(run, t) 하나
+MAX_NODES = 300_000             # 문서의 XML 요소 수 상한
+MAX_TEXT = 1_000_000            # 문서의 글자 수 상한
 
 GAP = r"[ \t\u00a0\u3000_]"
 NOT_GAP = r"(?<![ \t\u00a0\u3000_])"          # 이어진 띄어쓰기는 첫 글자에서만 찾기 시작한다(길이에 비례)
@@ -61,7 +63,7 @@ class ScanLimit(SystemExit):
 
 
 def grid_too_big(root: etree._Element) -> bool:
-    area = sum(1 for _ in root.iter(HP + "tc"))
+    area = sum(1 for cell in root.iter(HP + "tc") for _ in cell.iterancestors(HP + "tbl"))
     for span in root.iter(HP + "cellSpan"):
         area += max(_number(span, "rowSpan", 1), 1) * max(_number(span, "colSpan", 1), 1) - 1
     return area > MAX_GRID
@@ -75,13 +77,15 @@ def lines_too_big(root: etree._Element) -> bool:
             return True
         line = read_line(paragraph)
         marks = 0 if line is None else sum(1 for _ in islice(MARK_CHARS_RE.finditer(line.text), MAX_MARKS))
-        work += LINE_BASE + (len(line.text) * marks if marks else 0)
+        depth = max(sum(1 for _ in paragraph.iterancestors(HP + "p")), 1)      # 표 칸 속 문단까지는 1
+        work += LINE_BASE * depth + (len(line.text) * marks if marks else 0)
     return work > MAX_LINE_WORK
 
 
 def check_size(root: etree._Element) -> None:
     """빈칸 이름을 쓰는 도구가 맨 먼저 부른다. 상한보다 큰 문서는 일부만 찾지 않고 멈춘다."""
-    if grid_too_big(root) or lines_too_big(root):
+    if sum(1 for _ in root.iter()) > MAX_NODES or sum(map(len, root.itertext())) > MAX_TEXT \
+            or grid_too_big(root) or lines_too_big(root):
         raise ScanLimit("표 칸이나 줄이 너무 많은 문서라 빈칸의 이름을 찾지 못했습니다. "
                         "slots_hwpx의 자리(slots)를 보고 slot_changes로 채우세요")
 
