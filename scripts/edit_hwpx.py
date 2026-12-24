@@ -1058,13 +1058,16 @@ def _text_pieces(node: etree._Element) -> Iterable[tuple[etree._Element, str]]:
         yield child, "tail"
 
 
-def _hit_changes(ends: list[int], start: int, end: int, old: str, new: str) -> list[tuple[int, int, str]]:
+def _hit_changes(ends: list[int], start: int, end: int, old: str, new: str, seen_ops: dict[str, list]) -> list[tuple[int, int, str]]:
     """찾은 자리 하나를 고침 목록으로. 글자 모양이 다른 조각에 걸쳤으면 달라진 글자만 바꾼다('3월 25일'→'4월 25일'은 3만).
-    거의 다 다른 글이면 옛 글이 가장 많이 든 조각에 새 글을 통째로 둔다('◦'과 '대상:'이 나뉜 '◦대상:'이면 '대상:' 쪽)."""
+    거의 다 다른 글이면 옛 글이 가장 많이 든 조각에 새 글을 통째로 둔다('◦'과 '대상:'이 나뉜 '◦대상:'이면 '대상:' 쪽).
+    seen_ops: 옛 글 → 새 글과 비교한 결과(문서 하나에서 옛 글마다 한 번만 비교한다)."""
     first = bisect.bisect_right(ends, start)
     if end <= ends[first]:
         return [(start, end, new)]
-    ops = bounded_opcodes(old, new)
+    if old not in seen_ops:
+        seen_ops[old] = bounded_opcodes(old, new)
+    ops = seen_ops[old]
     if _mostly_equal(ops, len(old)):
         return [(start + i1, start + i2, new[j1:j2]) for tag, i1, i2, j1, j2 in ops if tag != "equal"]
     cuts = [start, *ends[first:bisect.bisect_left(ends, end)], end]
@@ -1088,6 +1091,7 @@ def replace_text(
     changed = 0
     left = max_growth
     steps = [MAX_REPLACE_STEPS]
+    seen_ops: dict[str, list] = {}
     if skipped is None:
         skipped = {}
     if not replacements:
@@ -1103,7 +1107,7 @@ def replace_text(
             raise SystemExit("치환 결과가 너무 커집니다. 바꿀 글을 나눠 주세요")
         ends = _piece_ends(values)
         _apply_changes(pieces, values, [change for start, end, old in hits
-                                        for change in _hit_changes(ends, start, end, old, replacements[old])])
+                                        for change in _hit_changes(ends, start, end, old, replacements[old], seen_ops)])
         for cache in paragraph.findall("hp:linesegarray", NS):
             paragraph.remove(cache)
         changed += 1

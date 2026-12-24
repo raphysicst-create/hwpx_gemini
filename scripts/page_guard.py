@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, List, Tuple
 
 from lxml import etree
-from hwpx_labels import line_spots, open_room
+from hwpx_labels import line_spots, lines_too_big, open_room
 from hwpx_slots import _normalized_len, _parse_section, owned_cells
 
 NS = {
@@ -224,12 +224,14 @@ def _is_inside_cell(el: etree._Element) -> bool:
     return False
 
 
+INNER_PARAGRAPHS = etree.XPath(".//hp:p", namespaces=NS)           # 문단마다 식을 다시 풀지 않게 한 번만 만든다
+NOT_TEXT = etree.XPath("./hp:run/*[not(self::hp:t)]", namespaces=NS)
+
+
 def _is_container_paragraph(el: etree._Element) -> bool:
     if etree.QName(el).localname != "p":
         return False
-    if el.xpath(".//hp:p", namespaces=NS):
-        return True
-    return bool(el.xpath("./hp:run/*[not(self::hp:t)]", namespaces=NS))
+    return bool(INNER_PARAGRAPHS(el) or NOT_TEXT(el))
 
 
 def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
@@ -237,6 +239,7 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
     header = _parse_header(hwpx_path)
     char_heights = _char_heights_by_id(header)
     blank_room = BlankRoom(char_heights)
+    look_for_blanks = not lines_too_big(root)      # 너무 큰 문서는 빈자리를 찾지 않고 원본 글자 수만 허용한다(더 엄격한 쪽)
     slots: list[TextSlot] = []
 
     # 원작 그대로: 표 밖·안의 모든 실제 글 문단(컨테이너 문단 제외). 예산 = 원본 글자 수(띄어쓰기 뺌).
@@ -256,7 +259,7 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
                 key=f"p:{idx}",
                 text_len=len(text),
                 text_len_nospace=nospace,
-                max_chars=(None if inside_cell else blank_room.line(p)) or nospace,
+                max_chars=(blank_room.line(p) if look_for_blanks and not inside_cell else None) or nospace,
                 text_preview=_preview(text),
                 meta={
                     "paraPrIDRef": p.get("paraPrIDRef", ""),
@@ -310,8 +313,22 @@ def collect_text_budget_profile(hwpx_path: Path) -> dict[str, Any]:
         "version": 1,
         "source": str(hwpx_path),
         "budget_unit": "non_whitespace_characters",
-        "slots": [asdict(slot) for slot in slots],
+        "slots": [dict(vars(slot)) for slot in slots],
     }
+
+
+def empty_cell_room(hwpx_path: Path, wanted: set[tuple[int, int, int]]) -> dict[tuple[int, int, int], int]:
+    """빈 칸 (표, 줄, 칸)마다 들어갈 글자 수. 문서 전체의 예산을 만들지 않고 물어본 칸만 잰다."""
+    heights = _char_heights_by_id(_parse_header(hwpx_path))
+    tables = {number for number, _, _ in wanted}
+    room: dict[tuple[int, int, int], int] = {}
+    for number, table in enumerate(_parse_section(hwpx_path).xpath(".//hp:tbl", namespaces=NS)):
+        for cell in owned_cells(table) if number in tables else ():
+            addr = cell.find("hp:cellAddr", namespaces=NS)
+            key = (number, _int_attr(addr, "rowAddr"), _int_attr(addr, "colAddr"))
+            if key in wanted and key not in room:
+                room[key] = _estimated_cell_capacity(cell, _first_run_char_height(cell, heights))
+    return room
 
 
 # 원작 page_guard.py에서 그대로 옮김(편집 결과의 칸 글자 예산 비교).

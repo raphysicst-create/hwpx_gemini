@@ -12,7 +12,8 @@ DATE_PLACEHOLDER = "[작성 일자]"
 DATE_VALUE_RE = re.compile(r"(?:\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.|"
                            r"(?:\d{4}년\s*)?\d{1,2}월\s*\d{1,2}일)")
 UNIT_END_RE = re.compile(r"\d+(일|월|년|시|분)$")
-DOUBLED_UNIT_RE = re.compile(r"\d+(일|월|년|시|분)\1")
+# 이어진 숫자는 첫 글자에서만 찾기 시작한다(같은 곳을 찾는다. 긴 숫자 줄에서 시간이 길이의 제곱이 되지 않게)
+DOUBLED_UNIT_RE = re.compile(r"(?<!\d)\d++(일|월|년|시|분)\1")
 MAX_UNIT_NOTES = 10
 
 

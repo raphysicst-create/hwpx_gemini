@@ -60,7 +60,7 @@ def begin(root, number):
 
 
 # ---------------------------------------------------------------- 목록
-for tool in ("read_hwpx", "slots_hwpx"):
+for tool in ("slots_hwpx",):
     err, res = call(port, tool, source)
     names = [f["name"] for f in res.get("fields", [])] if not err else []
     check(f"{tool}: lists fields in order", names == [
@@ -68,8 +68,10 @@ for tool in ("read_hwpx", "slots_hwpx"):
     check(f"{tool}: tells how to fill", "fields=" in res.get("fields_usage", ""))
     check(f"{tool}: empty fields, guide shown apart", not any(f["filled"] or "text" in f for f in res["fields"])
           and res["fields"][0].get("guide") == "제목을 넣으세요")
-err, res = call(port, "read_hwpx", {"hwpx_base64": b64(base)})
+err, res = call(port, "slots_hwpx", {"hwpx_base64": b64(base)})
 check("document without fields has no fields entry", not err and "fields" not in res)
+err, res = call(port, "read_hwpx", source)
+check("read_hwpx does not list fields", not err and "fields" not in res and "slots_hwpx" in res["to_fill_blanks"], str(res)[:200])
 
 # ---------------------------------------------------------------- 채우기
 err, res, root = fill(FILL)
@@ -88,7 +90,7 @@ if root is not None:
           == ["1", "1", "1", "1", "1", "0", "1", "1", "0"])
     check("fill: field marks stay paired", len(list(root.iter(HP + "fieldBegin"))) == len(list(root.iter(HP + "fieldEnd"))) == 9)
     again = {"hwpx_base64": res["hwpx_base64"]}
-    err, listed = call(port, "read_hwpx", again)
+    err, listed = call(port, "slots_hwpx", again)
     check("filled field with two lines reads as two words", not err and listed["fields"][2].get("text") == "첫째 줄입니다 둘째 줄입니다")
     first = listed["fields"][0] if not err else {}
     check("filled field shows its text", first.get("filled") is True and first.get("text") == FILL[0]["text"], str(first))
@@ -146,7 +148,7 @@ def broken(root):
     holder.append(stop)
 
 
-err, res = call(port, "read_hwpx", {"hwpx_base64": b64(rebuild(base, broken))})
+err, res = call(port, "slots_hwpx", {"hwpx_base64": b64(rebuild(base, broken))})
 blocked = {f["name"]: f.get("blocked") for f in res.get("fields", [])} if not err else {}
 check("broken: unpaired and table-holding fields are shown as blocked",
       bool(blocked.get("제목")) and bool(blocked.get("표칸")) and not blocked.get("본문"), str(blocked))

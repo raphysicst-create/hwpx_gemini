@@ -231,8 +231,7 @@ def settle(before: list[tuple[Field, str, bool]], filled: list[Field]) -> None:
         if was_filled or source is None or source.get("charPrIDRef") is None:
             continue
         own = set(item.nodes)
-        for node in item.nodes:
-            run = node.getparent()
+        for run in dict.fromkeys(node.getparent() for node in item.nodes):
             if run is not source and all(t in own for t in run.findall(HP + "t")):
                 run.set("charPrIDRef", source.get("charPrIDRef"))
 

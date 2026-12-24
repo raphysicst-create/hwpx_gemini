@@ -61,6 +61,7 @@ SECTION_NAME_RE = re.compile(r"Contents/section\d+\.xml")
 FIELDS_USAGE = ("이름으로 채우는 빈칸입니다. edit_hwpx의 fields=[{\"name\": \"이름\", \"text\": \"글\"}]로 채웁니다. "
                 "slot이 없는 것은 누름틀(filled가 false면 안내문은 인쇄되지 않음), slot이 있는 것은 '성명' 같은 이름표 옆 빈칸입니다. "
                 "shape가 있으면 그 틀(예: 년 월 일)까지 바꿔 쓸 글 전체를 넣습니다. 사용자가 준 값만 채우고 모르는 칸은 비워 둡니다.")
+READ_HINT = "빈칸을 채우려면 slots_hwpx로 자리와 이름을 먼저 보세요."
 BUDGET_ERROR = ("글자 예산(칸 크기)을 넘는 글이 있어 고치지 않았습니다. 더 짧은 글로 다시 부르세요. "
                 "allow_over_budget은 사용자가 길어도 된다고 할 때만 켭니다: ")
 
@@ -184,9 +185,13 @@ def _name_slots(source: Path, edit: dict[str, Any]) -> dict[str, str]:
     링크에는 자리가 남으므로 다시 만들 때 이름을 또 찾지 않는다. 누름틀 이름은 그대로 둔다."""
     prefix = hwpx_fields.SLOT_PREFIX
     wanted = {key[len(prefix):]: text for key, text in edit["s"].items() if key.startswith(prefix)}
+    if not wanted and not any(key.startswith(hwpx_labels.BLANK_PREFIX) for key in edit["s"]):
+        return {}
+    root = _call_script(hwpx_slots._parse_section, source)
+    _call_script(hwpx_labels.check_size, root)
     if not wanted:
         return {}
-    fields, slots = _call_script(hwpx_fields.split_names, _call_script(hwpx_slots._parse_section, source), wanted)
+    fields, slots = _call_script(hwpx_fields.split_names, root, wanted)
     rest = {key: text for key, text in edit["s"].items() if not key.startswith(prefix)}
     if both := [slots[key][0] for key in slots if key in rest]:
         raise ToolError(f"같은 빈칸을 fields와 slot_changes로 함께 고치려 합니다: {both[0][:40]!r}")
@@ -290,19 +295,23 @@ def tool_read_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> d
             text = _call_script(text_extract.extract_plain, src.path, include_tables=bool(args.get("include_tables", True)))
         else:
             text = _call_script(_structure, src.path)
-        fields = _call_script(_fields, src.path)
-    result: dict[str, Any] = {"format": fmt, "filename": src.filename, "text": text[:MAX_TEXT_OUT_CHARS]}
+    result: dict[str, Any] = {"format": fmt, "filename": src.filename, "text": text[:MAX_TEXT_OUT_CHARS],
+                              "to_fill_blanks": READ_HINT}
     if src.claims is not None and "fid" in src.claims:
         result["file_id"] = src.claims["fid"]
-    result.update(fields)
     if len(text) > MAX_TEXT_OUT_CHARS:
         result["truncated"] = f"글이 길어 앞 {MAX_TEXT_OUT_CHARS:,}자만 줍니다(전체 {len(text):,}자)."
     return result
 
 
 def _fields(path: Path) -> dict[str, Any]:
-    """채울 빈칸이 있으면 {"fields": 누름틀 다음 이름표 빈칸, "fields_usage": 쓰는 법}."""
+    """채울 빈칸이 있으면 {"fields": 누름틀 다음 이름표 빈칸, "fields_usage": 쓰는 법}. 문서가 너무 커서
+    이름을 찾지 않았으면 {"fields_not_listed": 이유}."""
     root = hwpx_slots._parse_section(path)
+    try:
+        hwpx_labels.check_size(root)
+    except hwpx_labels.ScanLimit as exc:
+        return {"fields_not_listed": str(exc.code)}
     found = hwpx_fields.describe_fields(root, MAX_FIELDS_OUT)
     blanks, more = hwpx_fields.describe_blanks(root, page_guard._parse_header(path), MAX_BLANKS_OUT)
     if not (found or blanks):
@@ -333,11 +342,10 @@ def tool_slots_hwpx(args: dict[str, Any], ctx: dict[str, Any] | None = None) -> 
         profile = _call_script(hwpx_slots.collect_slots, src.path, 80,
                                include_empty_cells=bool(args.get("include_empty_cells", True)))
         fields = _call_script(_fields, src.path)
-        room = _call_script(edit_hwpx._budget_cells_by_coord, src.path)
-    slots = profile["slots"]
-    for slot in slots:
-        if slot.get("empty"):                     # 빈 칸의 예산은 0이 아니라 칸 크기다
-            slot["max_chars"] = room.get((slot["table"], slot["row"], slot["col"], 0), 0)
+        slots = profile["slots"]
+        empty = {(slot["table"], slot["row"], slot["col"]): slot for slot in slots[:MAX_SLOTS_OUT] if slot.get("empty")}
+        for key, size in _call_script(page_guard.empty_cell_room, src.path, set(empty)).items():
+            empty[key]["max_chars"] = size        # 빈 칸의 예산은 0이 아니라 칸 크기다
     result: dict[str, Any] = {
         "usage": "edit_hwpx의 slot_values에 {\"p:12\": \"본문\", \"cell:0:2:1\": \"값\"} 모양으로 넣는다. "
                  "max_chars(띄어쓰기 뺀 글자 수)를 넘으면 거부된다.",

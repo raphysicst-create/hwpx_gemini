@@ -27,7 +27,10 @@ BLANK_PREFIX = "blank:"
 MAX_LABEL_CHARS = 30            # 이보다 긴 글은 이름표가 아니라 설명으로 본다
 MAX_LINE_CHARS = 1000           # 이보다 긴 문단에서는 빈자리를 찾지 않는다
 MAX_MARKS = 60                  # 한 줄에서 볼 쌍점·밑줄 자리 수
-MAX_GRID = 500_000              # 문서의 표 칸 수(합친 칸은 넓이로) 상한. 넘은 뒤의 표는 건너뛴다
+MAX_GRID = 20_000               # 문서의 표 칸 수(합친 칸은 넓이로) 상한. 넘으면 이름을 찾지 않고 알린다
+MAX_LINE_WORK = 8_000_000       # 문서의 줄을 훑는 일의 상한. 아래 값과 줄마다 (글자 수 x 쌍점·밑줄·괄호 수)를 더한다
+LINE_BASE = 200                 # 문단 하나, 누름틀 하나
+PIECE_BASE = 40                 # 글 조각(run, t) 하나
 
 GAP = r"[ \t\u00a0\u3000_]"
 NOT_GAP = r"(?<![ \t\u00a0\u3000_])"          # 이어진 띄어쓰기는 첫 글자에서만 찾기 시작한다(길이에 비례)
@@ -50,6 +53,37 @@ SPACED_RE = re.compile(r"[가-힣](?: [가-힣])+")
 SENTENCE_RE = re.compile(r"(?:니다|세요|시오)[.!]?$")
 LIST_ITEM_RE = re.compile(r"\s*(?:[○◦❍●•∙·※▶▷◆◇▪\-–]|\d{1,2}[.)]|[가-하][.)]|[①-⑳])")
 CHECKBOX_RE = re.compile(r"[□☐■☑✓]")
+MARK_CHARS_RE = re.compile(r"[:：(㊞]|_{3,}+")
+
+
+class ScanLimit(SystemExit):
+    """문서가 너무 커서 빈칸의 이름을 찾지 않았다. 글은 사용자에게 그대로 보여도 되는 말."""
+
+
+def grid_too_big(root: etree._Element) -> bool:
+    area = sum(1 for _ in root.iter(HP + "tc"))
+    for span in root.iter(HP + "cellSpan"):
+        area += max(_number(span, "rowSpan", 1), 1) * max(_number(span, "colSpan", 1), 1) - 1
+    return area > MAX_GRID
+
+
+def lines_too_big(root: etree._Element) -> bool:
+    """줄 속 빈자리를 찾는 일이 상한을 넘는가. 찾기 전에 문서를 한 번만 훑어 센다."""
+    work = PIECE_BASE * sum(1 for _ in root.iter(HP + "run", HP + "t")) + LINE_BASE * sum(1 for _ in root.iter(HP + "fieldBegin"))
+    for paragraph in root.iter(HP + "p"):
+        if work > MAX_LINE_WORK:
+            return True
+        line = read_line(paragraph)
+        marks = 0 if line is None else sum(1 for _ in islice(MARK_CHARS_RE.finditer(line.text), MAX_MARKS))
+        work += LINE_BASE + (len(line.text) * marks if marks else 0)
+    return work > MAX_LINE_WORK
+
+
+def check_size(root: etree._Element) -> None:
+    """빈칸 이름을 쓰는 도구가 맨 먼저 부른다. 상한보다 큰 문서는 일부만 찾지 않고 멈춘다."""
+    if grid_too_big(root) or lines_too_big(root):
+        raise ScanLimit("표 칸이나 줄이 너무 많은 문서라 빈칸의 이름을 찾지 못했습니다. "
+                        "slots_hwpx의 자리(slots)를 보고 slot_changes로 채우세요")
 
 
 def clean_label(text: str) -> str:
@@ -245,8 +279,8 @@ def _number(element: etree._Element | None, name: str, default: int) -> int:
     return int(value) if value.isdecimal() and len(value) < 6 else default
 
 
-def read_table(table: etree._Element, room: int = MAX_GRID) -> list[Cell]:
-    """칸들과 이웃(왼쪽·오른쪽·위). 주소가 겹치거나 room보다 큰 표는 빈 목록."""
+def read_table(table: etree._Element) -> list[Cell]:
+    """칸들과 이웃(왼쪽·오른쪽·위). 주소가 겹친 표는 빈 목록. 칸 수는 check_size가 먼저 막는다."""
     cells: list[Cell] = []
     grid: dict[tuple[int, int], Cell] = {}
     for element in owned_cells(table):
@@ -260,8 +294,6 @@ def read_table(table: etree._Element, room: int = MAX_GRID) -> list[Cell]:
                     sealed or (is_blank_text(text) and cell_edit_block_reason(element) is None), "")
         cell.label = "" if cell.blank else clean_label(text)
         cells.append(cell)
-        if len(grid) + cell.rows * cell.cols > room:
-            return []
         for r in range(cell.row, cell.row + cell.rows):
             for c in range(cell.col, cell.col + cell.cols):
                 if (r, c) in grid:
@@ -373,6 +405,10 @@ class Layout:
             return a is not None and (a.row, a.rows) == (b.row, b.rows) and (
                 a.blank or self.is_value(a) or (not a.label and self.top[a] is not a))        # '3'처럼 이름표가 못 되는 값
 
+        after: dict[Cell, int] = {}          # 오른쪽으로 이어진 빈 칸·값의 수. 칸마다 줄 끝까지 다시 걷지 않게 뒤에서부터 한 번만 센다
+        for cell in reversed(self.cells):
+            after[cell] = after[cell.right] + 1 if level(cell.right, cell) else 0
+
         for cell in self.cells:
             left = cell.left
             if left is not None and left.label and not self.is_value(left):
@@ -402,10 +438,8 @@ class Layout:
                     path = [*self.groups(beside), *near, first.label, over.label]
                 out.append(Place(cell, path, over, self.depth[cell], self.size[over] - 1, True))
             elif beside is not None:
-                extent, last = steps[cell], cell
-                while level(last.right, last):
-                    extent, last = extent + 1, last.right
-                out.append(Place(cell, [*self.groups(beside, True), beside.label], beside, steps[cell], extent, False))
+                out.append(Place(cell, [*self.groups(beside, True), beside.label], beside, steps[cell],
+                                 steps[cell] + after[cell], False))
         return out
 
 
@@ -471,21 +505,20 @@ def _give_names(blanks: list[Blank], depth: int = 1) -> None:
 
 def collect_blanks(root: etree._Element, taken: set[str]) -> list[Blank]:
     """문서 순서대로 이름표가 붙은 빈칸. taken: 누름틀이 이미 쓰는 이름(띄어쓰기 뺀 것).
-    같은 이름표가 붙은 채워진 자리도 filled로 함께 낸다(목록에는 보이지 않고, 이름이 겹치는지 볼 때 쓴다)."""
+    같은 이름표가 붙은 채워진 자리도 filled로 함께 낸다(목록에는 보이지 않고, 이름이 겹치는지 볼 때 쓴다).
+    문서가 너무 크지 않은지는 부르는 쪽이 check_size로 먼저 본다."""
     index = {p: n for n, p in enumerate(root.iter(HP + "p"))}
     found: list[Blank] = []
     spare: list[tuple[str, Blank]] = []                          # 빈칸과 이름표가 같으면 넣을 채워진 자리
     beside: dict[etree._Element, list[str]] = {}                 # 표 칸 → 그 칸의 이름표들(칸 안 줄의 바깥 이름)
     captions: dict[etree._Element, str] = {}
-    room = MAX_GRID
 
     def first_line(cell: Cell) -> int:
         inner = next(cell.element.iter(HP + "p"), None)
         return index.get(inner, 0)
 
     for number, table in enumerate(root.iter(HP + "tbl")):
-        cells = read_table(table, room)
-        room -= sum(cell.rows * cell.cols for cell in cells)
+        cells = read_table(table)
         if not cells:
             continue
         layout = Layout(cells)
@@ -520,7 +553,8 @@ def collect_blanks(root: etree._Element, taken: set[str]) -> list[Blank]:
             if cell.label and cell not in used and not layout.is_value(cell):
                 spare.append((squeeze(cell.label), Blank(outer(cell, [*layout.groups(cell), cell.label]), "",
                                                          first_line(cell), cell.element, label=(first_line(cell), 0),
-                                                         extent=max(layout.size[cell] - 1, 1) if cell.row in heads else 1)))
+                                                         extent=max(layout.size[layout.top[cell]] - layout.depth[cell] - 1, 1)
+                                                         if cell.row in heads else 1)))
     for paragraph, order in index.items():
         lined = line_spots(paragraph)
         if lined is None:

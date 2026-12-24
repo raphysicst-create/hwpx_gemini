@@ -71,8 +71,10 @@ def _call_script(fn, *args, **kwargs):
         raise ToolError(str(exc.code) if exc.code not in (None, 0) else "스크립트가 중단되었습니다.")
     except ToolError:
         raise
-    except Exception as exc:  # lxml 파싱 오류 등
+    except etree.LxmlError as exc:
         raise ToolError(f"{type(exc).__name__}: {str(exc)[:300]}")
+    except Exception as exc:  # 예상 못 한 오류: 안쪽 객체의 글을 내보내지 않고 종류만 말한다
+        raise ToolError(f"문서를 처리하지 못했습니다(내부 오류 {type(exc).__name__})")
 
 
 def compose_params(args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:

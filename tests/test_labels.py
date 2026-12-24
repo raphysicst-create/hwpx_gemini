@@ -38,7 +38,7 @@ def make(*blocks: dict) -> bytes:
 
 
 def names(data: bytes) -> list[str]:
-    err, res = call(port, "read_hwpx", {"hwpx_base64": b64(data)})
+    err, res = call(port, "slots_hwpx", {"hwpx_base64": b64(data)})
     return [str(res)] if err else [f["name"] for f in res.get("fields", [])]
 
 
@@ -148,7 +148,7 @@ check("filled table and line still count", not err and names(base64.b64decode(re
 
 # ---------------------------------------------------------------- 긴 빈 명단은 목록만 줄인다
 long = make(table(["번호", "성명", "학교", "비고"], *([str(n), "", "", ""] for n in range(1, 61))))
-err, res = call(port, "read_hwpx", {"hwpx_base64": b64(long)})
+err, res = call(port, "slots_hwpx", {"hwpx_base64": b64(long)})
 check("long roster: the list is cut and says so", not err and len(res["fields"]) == 150 and "30개는" in res["fields_usage"], str(res)[:200])
 err, res, root = fill(long, {"성명#60": "김하나"})
 check("long roster: names past the cut still work", not err and grid(root, 0)[60, 1] == "김하나", str(res)[:200])
@@ -293,10 +293,10 @@ def tables(count: int, rows: int, cols: int, span: int = 1) -> etree._Element:
     return root
 
 
-for label, root in (("spaces", body(["가" + " " * 998 + "나"] * 1500)), ("colons", body([":" * 1000] * 1500)),
-                    ("labels", body(["가: " * 333] * 1500)), ("open brackets", body(["( " * 500] * 1500)),
+for label, root in (("spaces", body(["가" + " " * 998 + "나"] * 1500)), ("colons", body([":" * 1000] * 160)),
+                    ("labels", body(["가: " * 333] * 160)), ("open brackets", body(["( " * 500] * 160)),
                     ("underscores", body(["_" * 499 + "가" + "_" * 499] * 1500)), ("blank lines", body(["성명:      (인)"] * 10000)),
-                    ("roster", tables(1, 2500, 5)), ("wide row", tables(1, 2, 6000)), ("huge spans", tables(300, 2, 2, 20000)),
+                    ("roster", tables(1, 2500, 5)), ("wide row", tables(1, 2, 6000)),
                     ("many tables", tables(2000, 2, 2))):
     started = time.process_time()
     blanks = hwpx_labels.collect_blanks(root, set())
@@ -307,5 +307,14 @@ for label, root in (("spaces", body(["가" + " " * 998 + "나"] * 1500)), ("colo
     check(f"speed: {label}", spent < 6, f"{spent:.1f}s, {len(blanks)}")
     print(f"INFO {label}: {spent:.2f}s, {len(blanks)} blanks")
     check(f"speed: {label}: names are unique", len({b.name for b in blanks}) == len(blanks))
+for label, root in (("colons", body([":" * 1000] * 1500)), ("labels", body(["가: " * 333] * 1500)), ("huge spans", tables(300, 2, 2, 20000)),
+                    ("overlapping cells", tables(300, 2, 2, 100))):
+    started, refused = time.process_time(), False
+    try:
+        hwpx_labels.check_size(root)
+    except hwpx_labels.ScanLimit:
+        refused = True
+    spent = time.process_time() - started
+    check(f"limit: {label}: stops at once and says so", refused and spent < 1, f"{refused}, {spent:.1f}s")
 
 finish()
